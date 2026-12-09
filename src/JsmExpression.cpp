@@ -432,10 +432,6 @@ JsmExpressionBinary::Operation JsmExpressionBinary::logicalNot(bool *ok) const
 		return Gt;
 	case Nt:
 		return Eq;
-	case LogAnd:
-		return LogOr;
-	case LogOr:
-		return LogAnd;
 	default:
 		break;
 	}

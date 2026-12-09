@@ -712,9 +712,9 @@ bool JsmPseudoCompiler::parseIf(const JsmScripts &scripts, JsmData &result, QStr
 
 	advance(); // consume 'if'
 
-	// Parse condition
+	// Parse condition, with its jumps if false (JPF included)
 	JsmData condData;
-	if (!parseCondition(condData, errorStr)) return false;
+	if (!parseJumpCondition(condData, errorStr)) return false;
 
 	// Expect 'begin'
 	skipNewlines();
@@ -729,19 +729,20 @@ bool JsmPseudoCompiler::parseIf(const JsmScripts &scripts, JsmData &result, QStr
 	// Parse if-block
 	JsmData ifBlock;
 	int dummy;
-	if (!parseStatements(scripts, ifBlock, errorStr, dummy, opcodeID + ifData.nbOpcode() + 1, {"end", "else", "elsif"}, labels, gotos)) return false;
+	if (!parseStatements(scripts, ifBlock, errorStr, dummy, opcodeID + ifData.nbOpcode(), {"end", "else", "elsif"}, labels, gotos)) return false;
 
 	skipNewlines();
 	QString kw = peek().text.toLower();
+	// Number of opcodes between the end of condData and the target of its jumps if false
 	int endOfIfBlockNbOpcode = 0;
 
 	if (kw == "elsif") {
-		endOfIfBlockNbOpcode = ifBlock.nbOpcode() + 2; // +1 for JPF and +1 for JMP
+		endOfIfBlockNbOpcode = ifBlock.nbOpcode() + 1; // +1 for JMP
 		ifData += ifBlock;
 
 		JsmData elsifBlock;
-		// +1 for JPF and +1 for JMP
-		if (!parseIf(scripts, elsifBlock, errorStr, labels, gotos, opcodeID + ifData.nbOpcode() + 2)) return false;
+		// +1 for JMP
+		if (!parseIf(scripts, elsifBlock, errorStr, labels, gotos, opcodeID + ifData.nbOpcode() + 1)) return false;
 
 		ifData.append(JsmOpcode(JsmOpcode::JMP, elsifBlock.nbOpcode() + 1));
 		ifData += elsifBlock;
@@ -753,13 +754,13 @@ bool JsmPseudoCompiler::parseIf(const JsmScripts &scripts, JsmData &result, QStr
 		// Check for "else if"
 		if (nextKw == "begin") {
 			advance();
-			endOfIfBlockNbOpcode = ifBlock.nbOpcode() + 2; // +1 for JPF and +1 for JMP
+			endOfIfBlockNbOpcode = ifBlock.nbOpcode() + 1; // +1 for JMP
 			ifData += ifBlock;
 
 			// Parse else-block
 			JsmData elseBlock;
-			// +1 for JPF and +1 for JMP
-			if (!parseStatements(scripts, elseBlock, errorStr, dummy, opcodeID + ifData.nbOpcode() + 2, {"end"}, labels, gotos)) return false;
+			// +1 for JMP
+			if (!parseStatements(scripts, elseBlock, errorStr, dummy, opcodeID + ifData.nbOpcode() + 1, {"end"}, labels, gotos)) return false;
 
 			skipNewlines();
 			if (peek().text.toLower() != "end") {
@@ -772,7 +773,7 @@ bool JsmPseudoCompiler::parseIf(const JsmScripts &scripts, JsmData &result, QStr
 			ifData += elseBlock;
 		}
 	} else if (kw == "end") {
-		endOfIfBlockNbOpcode = ifBlock.nbOpcode() + 1;
+		endOfIfBlockNbOpcode = ifBlock.nbOpcode();
 		advance();
 		// Simple if without else
 		ifData += ifBlock;
@@ -786,7 +787,6 @@ bool JsmPseudoCompiler::parseIf(const JsmScripts &scripts, JsmData &result, QStr
 	}
 
 	result += condData;
-	result.append(JsmOpcode(JsmOpcode::JPF, endOfIfBlockNbOpcode));
 	result += ifData;
 
 	return true;
@@ -986,6 +986,86 @@ bool JsmPseudoCompiler::parseLabel(JsmData &result, QString &errorStr, QMap<QStr
 bool JsmPseudoCompiler::parseCondition(JsmData &result, QString &errorStr)
 {
 	return parseLogicalOr(result, errorStr);
+}
+
+bool JsmPseudoCompiler::parseJumpCondition(JsmData &result, QString &errorStr)
+{
+	do {
+		if (!parseJumpConditionTerm(result, errorStr)) return false;
+	} while (match(Token::OpLogAnd));
+
+	if (peek().type == Token::OpLogOr) {
+		errorStr = QObject::tr("\"Logical Or\" not supported");
+		return false;
+	}
+
+	return true;
+}
+
+bool JsmPseudoCompiler::isJumpConditionTermEnd() const
+{
+	const Token t = peek();
+
+	switch (t.type) {
+	case Token::OpLogAnd:
+	case Token::OpLogOr:
+	case Token::RParen:
+	case Token::Newline:
+	case Token::EndOfInput:
+		return true;
+	case Token::Identifier:
+		return t.text.toLower() == "begin";
+	default:
+		break;
+	}
+
+	return false;
+}
+
+bool JsmPseudoCompiler::parseJumpConditionTerm(JsmData &result, QString &errorStr)
+{
+	const Token::Type type = peek().type;
+
+	// "!term" or "(term and ...)", only when it is the whole term (eg. not "!a == b")
+	if (type == Token::OpLogNot || type == Token::LParen) {
+		const int savedPos = _pos, savedLine = _currentLine;
+		JsmData termData;
+		bool ok;
+
+		advance(); // consume '!' or '('
+
+		if (type == Token::LParen) {
+			ok = parseJumpCondition(termData, errorStr) && expect(Token::RParen, errorStr);
+		} else if (peek().type == Token::LParen) {
+			advance();
+			ok = parseJumpCondition(termData, errorStr) && expect(Token::RParen, errorStr);
+		} else {
+			ok = parseUnary(termData, errorStr);
+			if (ok) {
+				termData.append(JsmOpcode(JsmOpcode::JPF, 0xFFFFE));
+			}
+		}
+
+		if (ok && isJumpConditionTermEnd()) {
+			if (type == Token::OpLogNot) {
+				// Jumps if false of the negated term go after the JMP
+				if (!updateCondDataJumps(termData, 1, errorStr)) return false;
+				termData.append(JsmOpcode(JsmOpcode::JMP, 0xFFFFE));
+			}
+			result += termData;
+			return true;
+		}
+
+		// Not the whole term: parse it as an expression
+		_pos = savedPos;
+		_currentLine = savedLine;
+		errorStr.clear();
+	}
+
+	if (!parseBitwiseOr(result, errorStr)) return false;
+	result.append(JsmOpcode(JsmOpcode::JPF, 0xFFFFE));
+
+	return true;
 }
 
 bool JsmPseudoCompiler::parseLogicalOr(JsmData &result, QString &errorStr)

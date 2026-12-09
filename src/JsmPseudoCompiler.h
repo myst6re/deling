@@ -82,6 +82,9 @@ private:
 
 	// Parser — expression level (for conditions and arguments)
 	bool parseCondition(JsmData &result, QString &errorStr);
+	bool parseJumpCondition(JsmData &result, QString &errorStr);
+	bool parseJumpConditionTerm(JsmData &result, QString &errorStr);
+	bool isJumpConditionTermEnd() const;
 	bool parseLogicalOr(JsmData &result, QString &errorStr);
 	bool parseLogicalAnd(JsmData &result, QString &errorStr);
 	bool parseExpression(JsmData &result, QString &errorStr);
