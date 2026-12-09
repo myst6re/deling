@@ -944,10 +944,10 @@ QString JsmApplicationExec::toString(const JsmFile *jsm, int highlightOpcodeID) 
 	}
 
 	QString groupName, methodName;
-	QStack<JsmExpression *> stackCpy = _stack;
 	bool ok;
+	// _stack: the priority on top, the method ID (last pushed) at the bottom
 	int groupId = _opcode->param(),
-	    absMethodId = stackCpy.pop()->eval(&ok);
+	    absMethodId = _stack.first()->eval(&ok);
 
 	if (ok && jsm != nullptr && groupId >= 0 && absMethodId >= 0) {
 		const JsmScripts &scripts = jsm->getScripts();
@@ -962,7 +962,7 @@ QString JsmApplicationExec::toString(const JsmFile *jsm, int highlightOpcodeID) 
 		return JsmApplication::toString(jsm, highlightOpcodeID);
 	}
 
-	QStringList params(stackCpy.pop()->toString(jsm, highlightOpcodeID, 10));
+	QStringList params(_stack.top()->toString(jsm, highlightOpcodeID, 10));
 	QString eType = execType();
 	if (!eType.isEmpty()) {
 		params.append(eType);
