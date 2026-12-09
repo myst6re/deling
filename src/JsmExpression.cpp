@@ -601,15 +601,12 @@ QString JsmControlRepeatUntil::toString(const JsmFile *jsm, int indent, int high
 
 QStringList JsmApplication::stackToStringList(const JsmFile *jsm, int highlightOpcodeID) const
 {
-	if (_opcode == nullptr) {
-		return QStringList();
-	}
-	
 	QStringList params;
 	bool isText = false, isMap = false, isChara = false, isParty = false,
 	        isMagic = false, isItem = false, isItem2 = false, isKeys = false;
 
-	switch (_opcode->key()) {
+	// Without opcode (values left on the stack by a block), params are printed as is
+	switch (_opcode != nullptr ? _opcode->key() : quint32(-1)) {
 	case JsmOpcode::AMESW:
 	case JsmOpcode::AMES:
 	case JsmOpcode::RAMESW:
@@ -824,13 +821,15 @@ QString JsmApplication::paramsToString(const JsmFile *jsm, int highlightOpcodeID
 
 QString JsmApplication::toString(const JsmFile *jsm, int highlightOpcodeID) const
 {
-	return QString("%1(%2)").arg(_opcode != nullptr ? _opcode->name().toLower() : "nil",
+	// No opcode: values pushed by this block but popped by an opcode after it
+	// (eg. both branches of an if/else push different args for a common REQ)
+	return QString("%1(%2)").arg(_opcode != nullptr ? _opcode->name().toLower() : "push",
 	                             paramsToString(jsm, highlightOpcodeID));
 }
 
 int JsmApplication::opcodeCount() const
 {
-	int ret = 1;
+	int ret = _opcode != nullptr ? 1 : 0;
 
 	for (JsmExpression *expr: _stack) {
 		ret += expr->opcodeCount();
