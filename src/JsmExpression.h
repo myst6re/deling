@@ -478,8 +478,9 @@ public:
 	                   JsmExpression *stackLast,
 	                   JsmOpcode *opcode) :
 	    JsmApplication(QStack<JsmExpression *>(), opcode) {
-		_stack.push(stackSecond);
+		// Same order as JsmApplication: the first pushed value on top
 		_stack.push(stackLast);
+		_stack.push(stackSecond);
 	}
 	virtual ~JsmApplicationExec() {}
 	QString toString(const JsmFile *jsm, int highlightOpcodeID) const;

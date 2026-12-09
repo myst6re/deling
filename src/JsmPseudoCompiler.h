@@ -99,6 +99,7 @@ private:
 	// Helpers
 	bool parseAssignment(const QString &varName, JsmData &result, QString &errorStr);
 	bool parseFunctionCall(const QString &name, JsmData &result, QString &errorStr, bool isStatement);
+	bool parsePush(JsmData &result, QString &errorStr);
 	bool parseMethodCall(const QString &groupName, const QString &methodName, const JsmScripts &scripts,
 	                     JsmData &result, QString &errorStr);
 	bool emitPushVar(const QString &varName, JsmData &result, QString &errorStr);

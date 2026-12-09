@@ -642,9 +642,12 @@ JsmProgram JsmScripts::program(const QList<JsmOpcode *>::const_iterator &constBe
 			} else if (stack.size() >= 2
 						&& op->key() >= JsmOpcode::REQ
 						&& op->key() <= JsmOpcode::REQEW) {
+				// Pop in order: the evaluation order of function arguments is unspecified
+				JsmExpression *stackLast = stack.pop();
+				JsmExpression *stackSecond = stack.pop();
 				JsmApplication *exec = new JsmApplicationExec(
-											stack.pop(),
-											stack.pop(),
+											stackSecond,
+											stackLast,
 											op);
 				ret.append(JsmInstruction(exec, pos));
 				instructionAppended = true;

@@ -334,6 +334,10 @@ bool JsmPseudoCompiler::parseStatement(const JsmScripts &scripts, JsmData &resul
 	}
 	if (kw == "goto") return parseGoto(result, errorStr, gotos, opcodeID);
 	if (kw == "label") return parseLabel(result, errorStr, labels, opcodeID);
+	// Bare push(...) only: "push" is also a common method name (Entity.push)
+	if (kw == "push" && _pos + 1 < _tokens.size() && _tokens[_pos + 1].type == Token::LParen) {
+		return parsePush(result, errorStr);
+	}
 
 	// Must be an identifier: could be assignment, function call, or method call
 	if (t.type != Token::Identifier) {
@@ -584,6 +588,27 @@ bool JsmPseudoCompiler::parseFunctionCall(const QString &name, JsmData &result,
 	}
 
 	return true;
+}
+
+// ============================================================
+// push(arg1, arg2, ...): push values for an opcode that comes later,
+// eg. after an if/else whose branches push different arguments
+// ============================================================
+
+bool JsmPseudoCompiler::parsePush(JsmData &result, QString &errorStr)
+{
+	advance(); // consume 'push'
+
+	if (!expect(Token::LParen, errorStr)) return false;
+	if (peek().type == Token::RParen) {
+		errorStr = QObject::tr("push() expects at least one value");
+		return false;
+	}
+	do {
+		if (!parseExpression(result, errorStr)) return false;
+	} while (match(Token::Comma));
+
+	return expect(Token::RParen, errorStr);
 }
 
 // ============================================================
