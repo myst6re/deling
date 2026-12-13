@@ -24,7 +24,7 @@ class JsmData
 {
 public:
 	JsmData();
-	JsmData(const QByteArray &scriptData, bool demo);
+	explicit JsmData(const QByteArray &scriptData);
 	inline int nbOpcode() const {
 		return _scriptData.size() / 4;
 	}
@@ -41,6 +41,14 @@ public:
 	JsmData &replace(int opcodeID, int nbOpcode, const JsmData &after);
 	JsmData mid(int opcodeID, int nbOpcode = -1) const;
 	JsmData copy() const;
+	// Opcode IDs of the demo versions: some opcodes did not exist yet
+	enum OpcodesVersion {
+		FinalOpcodes,
+		DemoOpcodes, // Most of the old files (test10, bg2f_1a...)
+		EarlyDemoOpcodes // logo
+	};
+	JsmData fromDemo(OpcodesVersion version) const;
+	JsmData toDemo(OpcodesVersion version, bool *ok) const;
 	inline const QByteArray &constData() const {
 		return _scriptData;
 	}
@@ -61,5 +69,4 @@ public:
 	}
 private:
 	QByteArray _scriptData;
-	bool _demo;
 };

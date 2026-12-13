@@ -21,9 +21,14 @@
 QStringList JsmFile::opcodeNamesCalc;
 QStringList JsmFile::opcodeNames;
 
+// Demo versions: the first byte (doors) is replaced by a marker, and the second (lines) too in the earliest
+#define OLD_OPCODES_MARKER	55
+#define EARLY_DEMO_MARKER_1	83
+#define EARLY_DEMO_MARKER_2	53
+
 JsmFile::JsmFile() :
 	File(), _hasSym(false), needUpdate(true), needUpdateMore(true),
-    groupItem(0), _oldFormat(false)
+    groupItem(0), _oldFormat(false), _opcodesVersion(JsmData::FinalOpcodes)
 {
 	if (opcodeNamesCalc.isEmpty()) {
 		for (int i = 0; i < 18; ++i) {
@@ -101,6 +106,19 @@ bool JsmFile::open(const QByteArray &jsm, const QByteArray &symData, bool oldFor
 		return false;
 	}
 
+	// Early demo version: this value instead of the door count, and other opcode IDs.
+	// It does not depend on the format of the groups.
+	JsmData::OpcodesVersion opcodesVersion = JsmData::FinalOpcodes;
+	if (jsmHeader.countDoors == EARLY_DEMO_MARKER_1 && jsmHeader.countLines == EARLY_DEMO_MARKER_2
+	        && groupCount == jsmHeader.countBackground + jsmHeader.countOther) {
+		opcodesVersion = JsmData::EarlyDemoOpcodes;
+		jsmHeader.countDoors = 0;
+		jsmHeader.countLines = 0;
+	} else if (jsmHeader.countDoors == OLD_OPCODES_MARKER
+	           && groupCount == jsmHeader.countLines + jsmHeader.countBackground + jsmHeader.countOther) {
+		opcodesVersion = JsmData::DemoOpcodes;
+	}
+
 	if (groupCount != jsmHeader.countDoors + jsmHeader.countLines + jsmHeader.countBackground + jsmHeader.countOther) {
 		if (jsmHeader.countDoors > 48) {
 			jsmHeader.countDoors = 0;
@@ -120,7 +138,6 @@ bool JsmFile::open(const QByteArray &jsm, const QByteArray &symData, bool oldFor
 		}
 	}
 
-	_oldFormat = oldFormat;
 	QList<JsmGroup> groupList;
 	groupList.reserve(groupCount);
 
@@ -132,12 +149,16 @@ bool JsmFile::open(const QByteArray &jsm, const QByteArray &symData, bool oldFor
 
 			if (label + count + 1 >= scriptCount) {
 				oldFormat = true; // Retry in old format mode
+				groupList.clear();
 				break;
 			}
 
 			groupList.append(createGroup(label, count, jsmHeader, i));
 		}
 	}
+
+	_oldFormat = oldFormat;
+	_opcodesVersion = opcodesVersion;
 
 	if (oldFormat) {
 		for (int i = 0; i < groupCount; ++i) {
@@ -164,6 +185,9 @@ bool JsmFile::open(const QByteArray &jsm, const QByteArray &symData, bool oldFor
 		it.next();
 
 		if (it.hasNext() && it.key() + it.value() != it.peekNext().key()) {
+			if (!oldFormat) {
+				return open(jsm, symData, true); // Retry in old format mode
+			}
 			qWarning() << "JsmFile::open incorrect group pos+size" << it.key() << it.value() << it.peekNext().key();
 			return false;
 		}
@@ -217,10 +241,10 @@ bool JsmFile::open(const QByteArray &jsm, const QByteArray &symData, bool oldFor
 
 		for (int methodID = 0; methodID < jsmGroup.methodCount(); ++methodID) {
 			int absMethodID = jsmGroup.absMethodId() + methodID;
-			jsmGroup.method(methodID).setScriptData(JsmData(
-				QByteArray(jsmData + jsmHeader.offsetScriptDataSection + methodOpcodeIDs.at(absMethodID) * 4, (methodOpcodeIDs.at(absMethodID + 1) - methodOpcodeIDs.at(absMethodID)) * 4),
-				_oldFormat
-			));
+			JsmData scriptData(
+				QByteArray(jsmData + jsmHeader.offsetScriptDataSection + methodOpcodeIDs.at(absMethodID) * 4, (methodOpcodeIDs.at(absMethodID + 1) - methodOpcodeIDs.at(absMethodID)) * 4)
+			);
+			jsmGroup.method(methodID).setScriptData(scriptData.fromDemo(_opcodesVersion));
 		}
 	}
 
@@ -404,6 +428,20 @@ bool JsmFile::save(QByteArray &jsm) const
 	jsmHeader.countLines = locationGroups.size() / 2;
 	jsmHeader.countBackground = backgroundGroups.size();
 	jsmHeader.countOther = otherGroups.size() / 2;
+	if (_opcodesVersion == JsmData::EarlyDemoOpcodes) {
+		if (!doorGroups.isEmpty() || !locationGroups.isEmpty()) {
+			qWarning() << "JsmFile::save" << "This version of the format has no doors and no lines";
+			return false;
+		}
+		jsmHeader.countDoors = EARLY_DEMO_MARKER_1;
+		jsmHeader.countLines = EARLY_DEMO_MARKER_2;
+	} else if (_opcodesVersion == JsmData::DemoOpcodes) {
+		if (!doorGroups.isEmpty()) {
+			qWarning() << "JsmFile::save" << "This version of the format has no doors";
+			return false;
+		}
+		jsmHeader.countDoors = OLD_OPCODES_MARKER;
+	}
 
 	JsmData jsmData;
 
@@ -412,7 +450,16 @@ bool JsmFile::save(QByteArray &jsm) const
 		toc = (int(scriptsWithFlag.contains(scriptId)) << 15) | (jsmData.nbOpcode() & 0x7FFF);
 		offsetScriptPositionsSection.append((const char *)&toc, 2);
 		jsmData.append(JsmOpcode(JsmOpcode::LBL, scriptId));
-		jsmData.append(jsmMethod.scriptData());
+		if (hasOldOpcodes()) {
+			bool ok;
+			jsmData.append(jsmMethod.scriptData().toDemo(_opcodesVersion, &ok));
+			if (!ok) {
+				qWarning() << "JsmFile::save" << "An opcode does not exist in this version of the format";
+				return false;
+			}
+		} else {
+			jsmData.append(jsmMethod.scriptData());
+		}
 		scriptId += 1;
 	}
 	toc = jsmData.nbOpcode() & 0x7FFF;

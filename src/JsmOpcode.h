@@ -384,21 +384,21 @@ public:
 		SPUSYNC,
 		BROKEN,
 		ANGELODISABLE,
-		Unknown2,
-		Unknown3,
-		Unknown4,
+		LOOKDOWN,
+		LOOKUP,
+		DIRLOCK,
 		HASITEM,
-		Unknown6,
-		Unknown7,
-		Unknown8,
-		Unknown9,
-		Unknown10,
-		Unknown11,
-		Unknown12,
-		Unknown13,
-		Unknown14,
-		Unknown15,
-		Unknown16,
+		CLOCKWISETURN,
+		COUNTERCLOCKWISETURN,
+		CLOCKWISETURN2,
+		COUNTERCLOCKWISETURN2,
+		GETMUSICPOS,
+		RPCTURN,
+		TURNSYNC,
+		SESTATUS,
+		PRESERVESOUNDCHANNEL,
+		LADDERSPEED,
+		SETDRAWPOINTID,
 		PREMAPJUMP2,
 		TUTO
 	};
@@ -509,6 +509,7 @@ public:
 
 	JsmOpcodePop(const JsmOpcode &other);
 	virtual bool hasParam() const;
+	int size() const;
 	PopType popType() const;
 	virtual QString paramStr() const;
 };

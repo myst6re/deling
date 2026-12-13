@@ -179,6 +179,7 @@ int ScriptFiles::fromDir(JsmFile *jsm, const QDir &dir)
 
 			if (_format == PseudoCode) {
 				JsmPseudoCompiler compiler;
+				compiler.setOpcodesVersion(jsm->opcodesVersion());
 				JsmData compiled;
 				QString errorStr;
 				int errorLine = 0;
