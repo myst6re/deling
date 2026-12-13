@@ -53,6 +53,20 @@ void JsmPseudoCompiler::initOpcodeMap()
 	_opcodeMap.insert("salarydispon", JsmOpcode::SARALYDISPON);
 	_opcodeMap.insert("rfacedirsync", JsmOpcode::FACEDIRSYNC);
 	_opcodeMap.insert("keysignchange", JsmOpcode::KEYSIGHNCHANGE);
+	_opcodeMap.insert("disableangelo", JsmOpcode::ANGELODISABLE);
+	_opcodeMap.insert("showtutorial", JsmOpcode::TUTO);
+
+	// These opcodes have no name in the executable: their older names, before
+	// they were named after the other opcodes
+	_opcodeMap.insert("unknown2", JsmOpcode::LOOKDOWN);
+	_opcodeMap.insert("unknown3", JsmOpcode::LOOKUP);
+	_opcodeMap.insert("unknown4", JsmOpcode::DIRLOCK);
+	_opcodeMap.insert("unknown10", JsmOpcode::GETMUSICPOS);
+	_opcodeMap.insert("unknown11", JsmOpcode::RPCTURN);
+	_opcodeMap.insert("unknown12", JsmOpcode::TURNSYNC);
+	_opcodeMap.insert("unknown13", JsmOpcode::SESTATUS);
+	_opcodeMap.insert("unknown15", JsmOpcode::LADDERSPEED);
+	_opcodeMap.insert("unknown17", JsmOpcode::PREMAPJUMP2);
 }
 
 int JsmPseudoCompiler::resolveOpcode(const QString &name) const

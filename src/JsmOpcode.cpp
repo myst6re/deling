@@ -600,21 +600,21 @@ SWAP: Aucun paramètre
 SPUSYNC: Aucun paramètre
 BROKEN: Aucun paramètre
 ANGELODISABLE: Aucun paramètre
-Unknown2: Aucun paramètre
-Unknown3: Aucun paramètre
-Unknown4: Aucun paramètre
+LOOKDOWN: Aucun paramètre
+LOOKUP: Aucun paramètre
+DIRLOCK: Aucun paramètre
 HASITEM: Aucun paramètre
-Unknown6: Aucun paramètre
-Unknown7: Aucun paramètre
-Unknown8: Aucun paramètre
-Unknown9: Aucun paramètre
-Unknown10: Aucun paramètre
-Unknown11: Aucun paramètre
-Unknown12: Aucun paramètre
-Unknown13: Aucun paramètre
-Unknown14: Aucun paramètre
-Unknown15: Aucun paramètre
-Unknown16: Aucun paramètre
+CLOCKWISETURN: Aucun paramètre
+COUNTERCLOCKWISETURN: Aucun paramètre
+CLOCKWISETURN2: Aucun paramètre
+COUNTERCLOCKWISETURN2: Aucun paramètre
+GETMUSICPOS: Aucun paramètre
+RPCTURN: Aucun paramètre
+TURNSYNC: Aucun paramètre
+SESTATUS: Aucun paramètre
+PRESERVESOUNDCHANNEL: Aucun paramètre
+LADDERSPEED: Aucun paramètre
+SETDRAWPOINTID: Aucun paramètre
 PREMAPJUMP2: Aucun paramètre
 TUTO: Aucun paramètre
 */
@@ -979,20 +979,20 @@ const char *JsmOpcode::opcodes[JSM_OPCODE_COUNT] = {
     "SPUSYNC",
     "BROKEN",
     "ANGELODISABLE",
-    "UNKNOWN2",
-    "UNKNOWN3",
-    "UNKNOWN4",
+    "LOOKDOWN",
+    "LOOKUP",
+    "DIRLOCK",
     "HASITEM",
     "CLOCKWISETURN",
     "COUNTERCLOCKWISETURN",
     "CLOCKWISETURN2",
     "COUNTERCLOCKWISETURN2",
-    "UNKNOWN10",
-    "UNKNOWN11",
-    "UNKNOWN12",
-    "UNKNOWN13",
+    "GETMUSICPOS",
+    "RPCTURN",
+    "TURNSYNC",
+    "SESTATUS",
     "PRESERVESOUNDCHANNEL",
-    "UNKNOWN15",
+    "LADDERSPEED",
     "SETDRAWPOINTID",
     "PREMAPJUMP2",
     "TUTO"
@@ -1358,20 +1358,20 @@ int JsmOpcode::pops[JSM_OPCODE_COUNT] = {
 	1,  // SPUSYNC
 	8,  // BROKEN
 	1,  // ANGELODISABLE
-	1,  // UNKNOWN2
-	1,  // UNKNOWN3
-	1,  // UNKNOWN4
+	1,  // LOOKDOWN
+	1,  // LOOKUP
+	1,  // DIRLOCK
 	1,  // HASITEM
 	2,  // CLOCKWISETURN
 	2,  // COUNTERCLOCKWISETURN
 	2,  // CLOCKWISETURN2
 	2,  // COUNTERCLOCKWISETURN2
-	0,  // UNKNOWN10
-	2,  // UNKNOWN11
-	0,  // UNKNOWN12
-	1,  // UNKNOWN13
+	0,  // GETMUSICPOS
+	2,  // RPCTURN
+	0,  // TURNSYNC
+	1,  // SESTATUS
 	1,  // PRESERVESOUNDCHANNEL
-	1,  // UNKNOWN15
+	1,  // LADDERSPEED
 	1,  // SETDRAWPOINTID
 	1,  // PREMAPJUMP2
 	1,  // TUTO

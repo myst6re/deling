@@ -1060,7 +1060,7 @@ static const OpcodeHelp opcodeHelpData[] = {
 	 "Plays the last music of the field again, from the start."},
 	{"musicskip", "Music", "musicskip(position)",
 	 "Plays the music loaded by musicload() from a given place, to continue a music in the next field. "
-	 "position: Place in the music, as given by unknown10()."},
+	 "position: Place in the music, as given by getmusicpos()."},
 	{"musicvolsync", "Music", "musicvolsync()",
 	 "Does not wait on PC. It was meant to wait for the end of musicvoltrans()."},
 	{"choicemusic", "Music", "choicemusic(instruments, unused)",
@@ -1159,12 +1159,12 @@ static const OpcodeHelp opcodeHelpData[] = {
 	{"premapjump2", "Map Transitions", "premapjump2(field)",
 	 "Does nothing on PC. field: Field ID, ignored on PC."},
 
-	// -- Unknown --
-	{"unknown2", "Unknown", "unknown2(side)",
+	// -- Opcodes without a name in the executable, named after the other ones --
+	{"lookdown", "Positioning", "lookdown(side)",
 	 "Makes the entity look down, in 30 frames. side: 0 straight, 1 to the right, 2 to the left."},
-	{"unknown3", "Unknown", "unknown3(side)",
+	{"lookup", "Positioning", "lookup(side)",
 	 "Makes the entity look up, in 30 frames. side: 0 straight, 1 to the right, 2 to the left."},
-	{"unknown4", "Unknown", "unknown4(keep)",
+	{"dirlock", "Movement", "dirlock(keep)",
 	 "Chooses whether the entity turns towards where it goes. keep: 1 keeps the current facing, 0 turns "
 	 "towards the target."},
 	{"clockwiseturn", "Turning", "clockwiseturn(angle, duration)",
@@ -1179,21 +1179,21 @@ static const OpcodeHelp opcodeHelpData[] = {
 	{"counterclockwiseturn2", "Turning", "counterclockwiseturn2(angle, duration)",
 	 "Turns the entity counterclockwise to an angle, starting and ending slowly. angle: 256 is a full "
 	 "turn. 0 faces -Y, 64 +X, 128 +Y and 192 -X. duration: Length of the turn in frames."},
-	{"unknown10", "Unknown", "unknown10()",
+	{"getmusicpos", "Music", "getmusicpos()",
 	 "Gives the current place in the music. On PC the result is always 0. Result: registers 0 and 1: "
 	 "always 0 on PC."},
-	{"unknown11", "Unknown", "unknown11(partySlot, duration)",
+	{"rpcturn", "Turning", "rpcturn(partySlot, duration)",
 	 "Turns the entity towards a party member, starting and ending slowly. The script does not wait. "
 	 "partySlot: 0, 1 or 2. duration: Length of the turn in frames."},
-	{"unknown12", "Unknown", "unknown12()",
+	{"turnsync", "Turning", "turnsync()",
 	 "Waits until the entity has finished turning."},
-	{"unknown13", "Unknown", "unknown13(channel)",
+	{"sestatus", "Sound", "sestatus(channel)",
 	 "Was meant to test whether a sound effect is playing. On PC the result is always 0. channel: Sound "
 	 "channel, ignored on PC. Result: temp_0: always 0 on PC."},
 	{"preservesoundchannel", "Sound", "preservesoundchannel(channel)",
 	 "Keeps a sound effect playing when the next field loads. channel: Channel mask, one bit for each "
 	 "channel. sestop() and the volume opcodes use the same value."},
-	{"unknown15", "Unknown", "unknown15(speed)",
+	{"ladderspeed", "Movement", "ladderspeed(speed)",
 	 "Sets how fast entities climb ladders. speed: 28 by default. 4 is 1 world unit per frame, so 28 is 7."},
 	{"setdrawpointid", "Items", "setdrawpointid(drawPoint)",
 	 "Tells which draw point is in this field, so that the swirl shows its state. drawPoint: Draw point "
