@@ -156,10 +156,12 @@ JsmExpression *JsmExpression::factory(const JsmOpcode *op,
 			}
 		} else if (op->param() <= JsmExpressionBinary::Lsh) {
 			if (stack.size() >= 2) {
+				// Pop in order: the evaluation order of function arguments is unspecified
+				JsmExpression *second = stack.pop();
+				JsmExpression *first = stack.pop();
 				ret = new JsmExpressionBinary(
 				            JsmExpressionBinary::Operation(op->param()),
-				            stack.pop(),
-				            stack.pop());
+				            first, second);
 			}
 		}
 		break;
@@ -379,9 +381,14 @@ int JsmExpressionBinary::eval(bool *ok) const
 			case Mul:
 				return v1 * v2;
 			case Mod:
-				return v1 % v2;
 			case Div:
-				return v1 / v2;
+				if (v2 == 0 || v2 == -1) { // Not a constant: crash (v2 == -1: overflow with INT_MIN)
+					if (v2 == 0) {
+						break;
+					}
+					return _op == Mod ? 0 : int(0u - unsigned(v1));
+				}
+				return _op == Mod ? v1 % v2 : v1 / v2;
 			case Eq:
 				return int(v1 == v2);
 			case Gt:
@@ -741,16 +748,16 @@ QStringList JsmApplication::stackToStringList(const JsmFile *jsm, int highlightO
 				if (ok) {
 					switch (id) {
 					case 0x1:
-						text = "KeyL1";
-						break;
-					case 0x2:
-						text = "KeyR1";
-						break;
-					case 0x4:
 						text = "KeyL2";
 						break;
-					case 0x8:
+					case 0x2:
 						text = "KeyR2";
+						break;
+					case 0x4:
+						text = "KeyL1";
+						break;
+					case 0x8:
+						text = "KeyR1";
 						break;
 					case 0x10:
 						text = "KeyCancel";
@@ -859,17 +866,18 @@ QString JsmApplicationAssignment::toString(const JsmFile *jsm, int highlightOpco
 	QString ret;
 	JsmExpression *opExpr = opcodeExpression(), // New instance
 	        *expr = _stack.top();
-	if (expr->type() == JsmExpression::Binary) {
+	// "var op= value" reads and writes the same variable, with the same size
+	auto isSameVar = [this](const JsmExpression *operand) {
+		return operand->type() == JsmExpression::Var
+		        && static_cast<const JsmExpressionVar *>(operand)->var() == _opcode->param()
+		        && static_cast<const JsmExpressionVar *>(operand)->size() == JsmOpcodePop(*_opcode).size();
+	};
+	if (expr->type() == JsmExpression::Binary && opExpr->type() == JsmExpression::Var) {
 		JsmExpressionBinary *binaryExpr
 		        = static_cast<JsmExpressionBinary *>(expr);
 		JsmExpression *leftOp = binaryExpr->leftOperand(),
 		        *rightOp = binaryExpr->rightOperand();
-		if (opExpr->type() == leftOp->type()
-		        && opExpr->type() == JsmExpression::Var
-		        && (((JsmExpressionVar *)opExpr)->var() ==
-		            ((JsmExpressionVar *)leftOp)->var()
-		         || ((JsmExpressionTemp *)opExpr)->temp() ==
-		            ((JsmExpressionTemp *)leftOp)->temp())) {
+		if (isSameVar(leftOp)) {
 			int base = 10;
 			if (binaryExpr->operation() == JsmExpressionBinary::And
 			        || binaryExpr->operation() == JsmExpressionBinary::Or
@@ -888,12 +896,7 @@ QString JsmApplicationAssignment::toString(const JsmFile *jsm, int highlightOpco
 			opExpr = nullptr;
 		} else if ((binaryExpr->operation() == JsmExpressionBinary::Add
 		          || binaryExpr->operation() == JsmExpressionBinary::Mul)
-		          && opExpr->type() == rightOp->type()
-		          && opExpr->type() == JsmExpression::Var
-		          && (((JsmExpressionVar *)opExpr)->var() ==
-		              ((JsmExpressionVar *)rightOp)->var()
-		           || ((JsmExpressionTemp *)opExpr)->temp() ==
-		              ((JsmExpressionTemp *)rightOp)->temp())) {
+		          && isSameVar(rightOp)) {
 			delete opExpr;
 			opExpr = rightOp;
 			ret = QString("%1 %2= %3")
@@ -955,6 +958,13 @@ QString JsmApplicationExec::toString(const JsmFile *jsm, int highlightOpcodeID) 
 	}
 
 	if (groupName.isEmpty() || methodName.isEmpty()) {
+		return JsmApplication::toString(jsm, highlightOpcodeID);
+	}
+
+	// Names used twice would compile to the first group or method
+	const JsmScripts &scripts = jsm->getScripts();
+	if (!scripts.isGroupNameUnique(groupName)
+	        || !scripts.group(groupId).isMethodNameUnique(methodName)) {
 		return JsmApplication::toString(jsm, highlightOpcodeID);
 	}
 

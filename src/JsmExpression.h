@@ -163,6 +163,7 @@ public:
 	inline int var() const {
 		return _var;
 	}
+	virtual int size() const = 0;
 	QString varName() const;
 protected:
 	int _var;
@@ -173,6 +174,9 @@ class JsmExpressionVarUByte : public JsmExpressionVar
 public:
 	explicit JsmExpressionVarUByte(int var) : JsmExpressionVar(var) {}
 	virtual ~JsmExpressionVarUByte() {}
+	virtual inline int size() const {
+		return 1;
+	}
 	virtual QString toString(const JsmFile *jsm, int highlightOpcodeID, int base) const;
 };
 
@@ -181,6 +185,9 @@ class JsmExpressionVarUWord : public JsmExpressionVar
 public:
 	explicit JsmExpressionVarUWord(int var) : JsmExpressionVar(var) {}
 	virtual ~JsmExpressionVarUWord() {}
+	virtual inline int size() const {
+		return 2;
+	}
 	virtual QString toString(const JsmFile *jsm, int highlightOpcodeID, int base) const;
 };
 
@@ -189,6 +196,9 @@ class JsmExpressionVarULong : public JsmExpressionVar
 public:
 	explicit JsmExpressionVarULong(int var) : JsmExpressionVar(var) {}
 	virtual ~JsmExpressionVarULong() {}
+	virtual inline int size() const {
+		return 4;
+	}
 	virtual QString toString(const JsmFile *jsm, int highlightOpcodeID, int base) const;
 };
 
@@ -197,6 +207,9 @@ class JsmExpressionVarSByte : public JsmExpressionVar
 public:
 	explicit JsmExpressionVarSByte(int var) : JsmExpressionVar(var) {}
 	virtual ~JsmExpressionVarSByte() {}
+	virtual inline int size() const {
+		return 1;
+	}
 	virtual QString toString(const JsmFile *jsm, int highlightOpcodeID, int base) const;
 };
 
@@ -205,6 +218,9 @@ class JsmExpressionVarSWord : public JsmExpressionVar
 public:
 	explicit JsmExpressionVarSWord(int var) : JsmExpressionVar(var) {}
 	virtual ~JsmExpressionVarSWord() {}
+	virtual inline int size() const {
+		return 2;
+	}
 	virtual QString toString(const JsmFile *jsm, int highlightOpcodeID, int base) const;
 };
 
@@ -213,6 +229,9 @@ class JsmExpressionVarSLong : public JsmExpressionVar
 public:
 	explicit JsmExpressionVarSLong(int var) : JsmExpressionVar(var) {}
 	virtual ~JsmExpressionVarSLong() {}
+	virtual inline int size() const {
+		return 4;
+	}
 	virtual QString toString(const JsmFile *jsm, int highlightOpcodeID, int base) const;
 };
 

@@ -69,6 +69,13 @@ int JsmGroup::findAbsoluteMethodIDByName(const QString &methodName) const
 	return -1;
 }
 
+bool JsmGroup::isMethodNameUnique(const QString &methodName) const
+{
+	return std::count_if(_methodList.cbegin(), _methodList.cend(), [&methodName](const JsmMethod &method) {
+		return method.name() == methodName;
+	}) == 1;
+}
+
 JsmGroup::Type JsmGroup::toNativeType(Type type)
 {
 	switch (type) {
@@ -156,6 +163,13 @@ int JsmScripts::findGroupIDByName(const QString &groupName) const
 	}
 
 	return -1;
+}
+
+bool JsmScripts::isGroupNameUnique(const QString &groupName) const
+{
+	return std::count_if(_groupListOrderedById.cbegin(), _groupListOrderedById.cend(), [&groupName](const JsmGroup &group) {
+		return group.name() == groupName;
+	}) == 1;
 }
 
 int JsmScripts::calcGroupTypeRelativeId(int groupID) const
@@ -274,17 +288,22 @@ bool JsmScripts::moveGroup(int groupID, bool down)
 	int firstGroupID = -1, lastGroupID = -1;
 	bool ok = groupBounds(_groupListOrderedById.at(groupID).type(), firstGroupID, lastGroupID);
 
+	const int otherGroupID = down ? groupID + 1 : groupID - 1;
+
 	if (down) {
-		if (groupID + 1 >= _groupListOrderedById.size() || (ok && groupID >= lastGroupID)) {
+		if (otherGroupID >= _groupListOrderedById.size() || (ok && groupID >= lastGroupID)) {
 			return false;
 		}
-		_groupListOrderedById.swapItemsAt(groupID, groupID + 1);
 	} else {
-		if (groupID - 1 < 0 || (ok && groupID <= firstGroupID)) {
+		if (otherGroupID < 0 || (ok && groupID <= firstGroupID)) {
 			return false;
 		}
-		_groupListOrderedById.swapItemsAt(groupID, groupID - 1);
 	}
+
+	_groupListOrderedById.swapItemsAt(groupID, otherGroupID);
+	updateGroupIDs([groupID, otherGroupID](int group) {
+		return group == groupID ? otherGroupID : (group == otherGroupID ? groupID : group);
+	});
 
 	return true;
 }
@@ -487,22 +506,185 @@ void JsmScripts::addLabelIfExists(JsmProgram &ret, int pos, const QList<int> &la
 	}
 }
 
+bool JsmScripts::continuationAfterIf(const QList<JsmOpcode *>::const_iterator &constBegin,
+                                     const QList<JsmOpcode *>::const_iterator &methodEnd,
+                                     const QList<JsmOpcode *>::const_iterator &jpf,
+                                     const QList<JsmOpcode *>::const_iterator &ifEnd,
+                                     QList<JsmOpcode *>::const_iterator &continuationEnd)
+{
+	const int start = int(jpf - constBegin), end = int(ifEnd - constBegin),
+	        count = int(methodEnd - constBegin);
+	auto isPush = [](unsigned int key) {
+		return key == JsmOpcode::PSHN_L || key == JsmOpcode::PSHI_L || key == JsmOpcode::PSHM_B
+		        || key == JsmOpcode::PSHM_W || key == JsmOpcode::PSHM_L || key == JsmOpcode::PSHSM_B
+		        || key == JsmOpcode::PSHSM_W || key == JsmOpcode::PSHSM_L || key == JsmOpcode::PSHAC;
+	};
+	// Values pushed in the if/else at each position, the same on every path
+	QMap<int, int> depths;
+	QList<int> todo;
+	int endDepth = -1;
+	bool failed = false;
+	auto reach = [&](int position, int depth) {
+		if (position == end) {
+			if (endDepth == -1) {
+				endDepth = depth;
+			} else if (endDepth != depth) {
+				failed = true;
+			}
+		} else if (position <= start || position > end) {
+			failed = true; // Jumps out of the if/else
+		} else if (depths.contains(position)) {
+			failed = failed || depths.value(position) != depth;
+		} else {
+			depths.insert(position, depth);
+			todo.append(position);
+		}
+	};
+
+	reach(start + 1, 0);
+	reach(start + (*jpf)->param(), 0);
+	while (!todo.isEmpty() && !failed) {
+		const int position = todo.takeLast();
+		int depth = depths.value(position);
+		const JsmOpcode *op = *(constBegin + position);
+		const unsigned int key = op->key();
+
+		if (key == JsmOpcode::JMP || key == JsmOpcode::GJMP) {
+			reach(position + op->param(), depth);
+			continue;
+		}
+		if (key == JsmOpcode::JPF) {
+			if (depth < 1) {
+				return false;
+			}
+			reach(position + 1, depth - 1);
+			reach(position + op->param(), depth - 1);
+			continue;
+		}
+		if (key == JsmOpcode::RET) {
+			continue;
+		}
+		const int popCount = key == JsmOpcode::CAL ? JsmOpcodeCal(*op).popCount() : op->popCount();
+		if (popCount < 0 || depth < popCount) {
+			return false; // Unknown, or uses values pushed before the if
+		}
+		depth -= popCount;
+		if (key == JsmOpcode::CAL || isPush(key)) {
+			depth += 1;
+		}
+		reach(position + 1, depth);
+	}
+
+	if (failed || endDepth < 1) {
+		return false;
+	}
+
+	// After the if/else: pushes, then the opcode that takes all the values
+	// (a JPF can take one: it becomes "if ... goto" in each branch)
+	int position = end, depth = endDepth;
+	for (; position < count; ++position) {
+		const JsmOpcode *op = *(constBegin + position);
+		const unsigned int key = op->key();
+		if (key == JsmOpcode::JPF && depth == 1) {
+			break;
+		}
+		if (key >= JsmOpcode::JMP && key <= JsmOpcode::RET) {
+			return false;
+		}
+		const int popCount = key == JsmOpcode::CAL ? JsmOpcodeCal(*op).popCount() : op->popCount();
+		if (key == JsmOpcode::CAL || isPush(key)) {
+			if (popCount < 0 || depth < popCount) {
+				return false;
+			}
+			depth += 1 - popCount;
+		} else if (popCount == depth) {
+			break;
+		} else {
+			return false;
+		}
+	}
+	if (position >= count) {
+		return false;
+	}
+
+	// No other jump can land in the if/else or after it, before the opcode
+	for (int i = 0; i < count; ++i) {
+		const JsmOpcode *op = *(constBegin + i);
+		const unsigned int key = op->key();
+		if (key >= JsmOpcode::JMP && key <= JsmOpcode::GJMP && (i < start || i >= end)) {
+			const int target = i + op->param();
+			if (target > start && target <= position) {
+				return false;
+			}
+		}
+	}
+
+	continuationEnd = constBegin + position + 1;
+
+	return true;
+}
+
 JsmProgram JsmScripts::program(const QList<JsmOpcode *>::const_iterator &constBegin,
+                               const QList<JsmOpcode *>::const_iterator &methodEnd,
                                QList<JsmOpcode *>::const_iterator it,
-                               const QList<JsmOpcode *>::const_iterator &end,
+                               QList<JsmOpcode *>::const_iterator end,
                                const QList<int> &labels,
                                QSet<void *> &collectPointers,
-                               QSet<int> &usedLabels)
+                               QSet<int> &usedLabels,
+                               Continuation *cont,
+                               const QStack<JsmExpression *> &initialStack)
 {
 	JsmProgram ret;
-	QStack<JsmExpression *> stack;
+	QStack<JsmExpression *> stack = initialStack;
+	// The continuation is decompiled after the block, unless an if/else at the end of
+	// the block already did it in its branches
+	bool inContinuation = false, continuationDone = false;
 
-	while (it < end) {
+	while (true) {
+		if (it >= end) {
+			if (cont != nullptr && !inContinuation && !continuationDone) {
+				it = cont->begin;
+				end = cont->end;
+				inContinuation = true;
+				continue;
+			}
+			break;
+		}
 		JsmOpcode *op = *it;
 		int pos = it - constBegin;
-		addLabelIfExists(ret, pos, labels, collectPointers);
+		if (!inContinuation) {
+			if (!stack.isEmpty() && labels.contains(pos)) {
+				// A jump lands here: the values pushed before are shown before the label,
+				// they are not pushed again by the jump
+				QStack<JsmExpression *> invertedStack;
+				while (!stack.isEmpty()) {
+					invertedStack.push(stack.pop());
+				}
+				JsmApplication *application = new JsmApplication(invertedStack, nullptr);
+				ret.append(JsmInstruction(application, pos));
+				collectPointers.insert(application);
+			}
+			addLabelIfExists(ret, pos, labels, collectPointers);
+		}
 
 		++it;
+
+		// An if at the end of the block gives the continuation to its branches,
+		// with the values pushed before its condition
+		bool giveContinuation = false;
+		if (cont != nullptr && !inContinuation && op->key() == JsmOpcode::JPF
+		        && op->param() > 0 && it - 1 + op->param() <= end) {
+			QList<JsmOpcode *>::const_iterator ifEnd = it + op->param() - 1;
+			JsmOpcode *lastOp = *(ifEnd - 1);
+			if (lastOp->key() == JsmOpcode::JMP && lastOp->param() > 0
+			        && ifEnd - 1 + lastOp->param() <= end) {
+				ifEnd += lastOp->param() - 1;
+			} else if (lastOp->key() == JsmOpcode::JMP) {
+				ifEnd = methodEnd + 1; // Loop or goto
+			}
+			giveContinuation = ifEnd == end;
+		}
+		QStack<JsmExpression *> branchStack;
 
 		// Compute expressions from PUSH and CAL, will modify the stack
 		JsmExpression *expression = JsmExpression::factory(op, stack, pos);
@@ -511,13 +693,32 @@ JsmProgram JsmScripts::program(const QList<JsmOpcode *>::const_iterator &constBe
 			collectPointers.insert(expression);
 			collectPointers.insert(op); // CAL
 		} else {
+			if (inContinuation && it != end) {
+				cont->ok = false; // Only pushes before the opcode
+			}
 			bool instructionAppended = false;
 			// Use the stack
 			if (op->popCount() >= 0) {
-				// Show elements of the stack directly
-				while (stack.size() > op->popCount()) {
-					// FIXME: back to Opcode
-					ret.append(JsmInstruction(stack.pop()));
+				// The opcode takes the last values, the other ones stay on the stack
+				const qsizetype extraCount = stack.size() - op->popCount();
+				if (inContinuation && (extraCount > 0
+				                       || (it == end && stack.size() < op->popCount()))) {
+					cont->ok = false; // Not all values are used by the opcode
+				}
+				if (extraCount > 0 && giveContinuation) {
+					for (qsizetype i = 0; i < extraCount; ++i) {
+						branchStack.push(stack.at(i));
+					}
+					stack.remove(0, extraCount);
+				} else if (extraCount > 0) {
+					QStack<JsmExpression *> invertedStack;
+					for (qsizetype i = extraCount - 1; i >= 0; --i) {
+						invertedStack.push(stack.at(i));
+					}
+					stack.remove(0, extraCount);
+					JsmApplication *application = new JsmApplication(invertedStack, nullptr);
+					ret.append(JsmInstruction(application, pos));
+					collectPointers.insert(application);
 				}
 			}
 
@@ -536,25 +737,44 @@ JsmProgram JsmScripts::program(const QList<JsmOpcode *>::const_iterator &constBe
 							if (lastOpOfBlock->param() > 0
 									&& ifElseEnd - 1 + lastOpOfBlock->param() <= end) {
 								// If Else
-								toAppend = new JsmControlIfElse(
-												condition,
-												// Block If
-												program(constBegin, ifElsePos,
-														// Remove JMP
-														ifElseEnd - 1, labels,
-														collectPointers,
-														usedLabels),
-												// Block Else
-												program(constBegin, ifElseEnd,
-														ifElseEnd +
-														lastOpOfBlock->param() -
-														1, labels,
-														collectPointers,
-														usedLabels));
+								QList<JsmOpcode *>::const_iterator elseEnd = ifElseEnd + lastOpOfBlock->param() - 1;
+								// When the branches push values for an opcode after the if/else,
+								// this opcode is decompiled at the end of both branches
+								Continuation newCont, *branchCont = nullptr;
+								JsmProgram ifBlock, elseBlock;
+								if (giveContinuation) {
+									branchCont = cont;
+								} else if (!inContinuation
+								           && continuationAfterIf(constBegin, methodEnd, it - 1, elseEnd, newCont.end)) {
+									newCont.begin = elseEnd;
+									branchCont = &newCont;
+								}
+								if (branchCont != nullptr) {
+									ifBlock = program(constBegin, methodEnd, ifElsePos, ifElseEnd - 1, labels,
+									                  collectPointers, usedLabels, branchCont, branchStack);
+									elseBlock = program(constBegin, methodEnd, ifElseEnd, elseEnd, labels,
+									                    collectPointers, usedLabels, branchCont, branchStack);
+									if (branchCont == &newCont && !newCont.ok) {
+										branchCont = nullptr; // Decompiled again without the continuation
+									}
+								}
+								if (branchCont == nullptr) {
+									ifBlock = program(constBegin, methodEnd, ifElsePos,
+									                  // Remove JMP
+									                  ifElseEnd - 1, labels, collectPointers, usedLabels);
+									elseBlock = program(constBegin, methodEnd, ifElseEnd, elseEnd, labels,
+									                    collectPointers, usedLabels);
+								}
+								toAppend = new JsmControlIfElse(condition, ifBlock, elseBlock);
 								// Check label for the skipped JMP
 								addLabelIfExists(toAppend->block(), ifElseEnd - 1 - constBegin, labels, collectPointers);
 
-								ifElseEnd += lastOpOfBlock->param() - 1;
+								ifElseEnd = elseEnd;
+								if (branchCont == &newCont) {
+									ifElseEnd = newCont.end;
+								} else if (branchCont != nullptr) {
+									continuationDone = true;
+								}
 							} else if (lastOpOfBlock->param() < 0
 										&& ifElseEnd + lastOpOfBlock->param() ==
 										ifElsePos - condition->opcodeCount()) {
@@ -562,7 +782,7 @@ JsmProgram JsmScripts::program(const QList<JsmOpcode *>::const_iterator &constBe
 								toAppend = new JsmControlWhile(
 												condition,
 												// Block loop
-												program(constBegin, ifElsePos,
+												program(constBegin, methodEnd, ifElsePos,
 														// Remove JMP
 														ifElseEnd - 1, labels,
 														collectPointers,
@@ -571,12 +791,21 @@ JsmProgram JsmScripts::program(const QList<JsmOpcode *>::const_iterator &constBe
 								addLabelIfExists(toAppend->block(), ifElseEnd - 1 - constBegin, labels, collectPointers);
 							}
 						}
-						if (!toAppend) {
+						if (!toAppend && giveContinuation) {
+							// If: the continuation is also the else block
+							toAppend = new JsmControlIfElse(
+							                condition,
+							                program(constBegin, methodEnd, ifElsePos, ifElseEnd, labels,
+							                        collectPointers, usedLabels, cont, branchStack),
+							                program(constBegin, methodEnd, ifElseEnd, ifElseEnd, labels,
+							                        collectPointers, usedLabels, cont, branchStack));
+							continuationDone = true;
+						} else if (!toAppend) {
 							// If
 							toAppend = new JsmControlIfElse(
 											condition,
 											// Block If
-											program(constBegin, ifElsePos,
+											program(constBegin, methodEnd, ifElsePos,
 													ifElseEnd, labels,
 													collectPointers,
 													usedLabels));
@@ -674,6 +903,9 @@ JsmProgram JsmScripts::program(const QList<JsmOpcode *>::const_iterator &constBe
 	}
 
 	if (!stack.isEmpty()) {
+		if (cont != nullptr) {
+			cont->ok = false;
+		}
 		QStack<JsmExpression *> invertedStack;
 		while (!stack.isEmpty()) {
 			// FIXME: only pop what will be used by the game for this application
@@ -772,7 +1004,7 @@ JsmProgram JsmScripts::program(int groupID, int methodID,
 	QList<int> labels = searchJumps(opcodes);
 	QList<JsmOpcode *>::const_iterator begin = opcodes.constBegin();
 	QSet<int> usedLabels; // Filled by program()
-	JsmProgram p = program(opcodes.constBegin(), begin, opcodes.constEnd(),
+	JsmProgram p = program(opcodes.constBegin(), opcodes.constEnd(), begin, opcodes.constEnd(),
 	                       labels, collectPointers, usedLabels);
 	// Doing twice because "if !" can be created in the first 2nd pass and "and" conditions on the second 2nd pass 
 	return program2ndPass(program2ndPass(p, collectPointers, usedLabels), collectPointers, usedLabels);
@@ -880,29 +1112,44 @@ void JsmScripts::propagateGroupCountChange(int groupID, int groupCountChange)
 		return;
 	}
 
-	// Update REQ group IDs
+	updateGroupIDs([groupID, groupCountChange](int group) {
+		return group >= groupID ? group + groupCountChange : group;
+	});
+}
+
+void JsmScripts::updateGroupIDs(const std::function<int(int)> &newGroupID)
+{
+	// Update group IDs in REQ* and PSHAC
 	for (JsmGroup &jsmGroup: _groupListOrderedById) {
 		for (int methodID = 0; methodID < jsmGroup.methodCount(); ++methodID) {
 			JsmMethod &jsmMethod = jsmGroup.method(methodID);
 			JsmData &jsmData = jsmMethod.scriptData();
 			int nbOpcodes = jsmData.nbOpcode();
+			bool changed = false;
 			for (int opcodeID = 0; opcodeID < nbOpcodes; ++opcodeID) {
 				JsmOpcode opcode = jsmData.opcode(opcodeID);
-				int group = 0;
 
 				switch (opcode.key()) {
 					case JsmOpcode::REQ:
 					case JsmOpcode::REQSW:
 					case JsmOpcode::REQEW:
-						group = opcode.param();
-						if (group >= groupID) {
-							opcode.setParam(group + groupCountChange);
+					case JsmOpcode::PSHAC: {
+						const int group = newGroupID(opcode.param());
+						if (group != opcode.param()) {
+							opcode.setParam(group);
 							jsmData.setOpcode(opcodeID, opcode);
+							changed = true;
 						}
 						break;
+					}
 					default:
 						break;
 				}
+			}
+			if (changed) {
+				// Clear cached decompiled scripts
+				jsmMethod.setDecompiledScript(QString(), false);
+				jsmMethod.setDecompiledScript(QString(), true);
 			}
 		}
 	}
@@ -929,6 +1176,7 @@ void JsmScripts::propagateMethodCountChange(int groupID, int absMethodID, int me
 			JsmMethod &jsmMethod = jsmGroup.method(methodID);
 			JsmData &jsmData = jsmMethod.scriptData();
 			int nbOpcodes = jsmData.nbOpcode();
+			bool changed = false;
 			for (int opcodeID = 0; opcodeID < nbOpcodes; ++opcodeID) {
 				JsmOpcode opcode = jsmData.opcode(opcodeID);
 
@@ -943,6 +1191,7 @@ void JsmScripts::propagateMethodCountChange(int groupID, int absMethodID, int me
 								if (method >= absMethodID) {
 									prevOpcode.setParam(method + methodCountChange);
 									jsmData.setOpcode(opcodeID - 1, prevOpcode);
+									changed = true;
 								}
 							}
 						}
@@ -950,6 +1199,11 @@ void JsmScripts::propagateMethodCountChange(int groupID, int absMethodID, int me
 					default:
 						break;
 				}
+			}
+			if (changed) {
+				// Clear cached decompiled scripts
+				jsmMethod.setDecompiledScript(QString(), false);
+				jsmMethod.setDecompiledScript(QString(), true);
 			}
 		}
 	}

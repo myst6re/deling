@@ -27,6 +27,12 @@ class JsmPseudoCompiler
 public:
 	JsmPseudoCompiler();
 
+	// Opcodes and their argument counts depend on the version of the file
+	void setOpcodesVersion(JsmData::OpcodesVersion version) {
+		_opcodesVersion = version;
+		// The argument counts of the early demo version are not all known
+		_allowMissingArgs = version == JsmData::EarlyDemoOpcodes;
+	}
 	bool compile(const QString &pseudoCode, const JsmScripts &scripts, JsmData &result, QString &errorStr, int &errorLine);
 
 private:
@@ -54,6 +60,21 @@ private:
 	QList<Token> _tokens;
 	int _pos;
 	int _currentLine;
+	bool _allowMissingArgs = false;
+	JsmData::OpcodesVersion _opcodesVersion = JsmData::FinalOpcodes;
+	int popCount(const JsmOpcode &op) const;
+	// Opcodes called with less arguments than they need: the missing ones must be
+	// pushed before (push()), on every path that leads to them
+	struct ArgCheck {
+		qsizetype position;
+		int line, popCount, argCount;
+		QString name;
+	};
+	QList<ArgCheck> _argChecks;
+	// Buffer of the statement being parsed, and the position of its first opcode in the script
+	const JsmData *_statementData;
+	qsizetype _statementOpcodeID;
+	bool checkMissingArgs(const JsmData &result, QString &errorStr, int &errorLine) const;
 
 	Token peek() const;
 	Token advance();
@@ -87,6 +108,7 @@ private:
 	bool isJumpConditionTermEnd() const;
 	bool parseLogicalOr(JsmData &result, QString &errorStr);
 	bool parseLogicalAnd(JsmData &result, QString &errorStr);
+	bool parseLogicalOperators(JsmData &result, QString &errorStr, bool isOr);
 	bool parseExpression(JsmData &result, QString &errorStr);
 	bool parseBitwiseOr(JsmData &result, QString &errorStr);
 	bool parseBitwiseEor(JsmData &result, QString &errorStr);
@@ -98,11 +120,19 @@ private:
 	bool parseMultiplicative(JsmData &result, QString &errorStr);
 	bool parseUnary(JsmData &result, QString &errorStr);
 	bool parsePrimary(JsmData &result, QString &errorStr);
+	bool parseNumber(JsmData &result, QString &errorStr, bool negative);
 
 	// Helpers
 	bool parseAssignment(const QString &varName, JsmData &result, QString &errorStr);
 	bool parseFunctionCall(const QString &name, JsmData &result, QString &errorStr, bool isStatement);
 	bool parsePush(JsmData &result, QString &errorStr);
+	bool emitOpcode(const QString &name, int opcode, const QList<JsmData> &argDatas,
+	                JsmData &result, QString &errorStr);
+	static bool constantValue(const JsmData &data, int &value);
+	static bool isIn24Bits(qint64 value);
+	static bool isPushOpcode(int opcode);
+	static void toBoolean(JsmData &data);
+	static bool checkVar(const QString &varName, int varId, int size, QString &errorStr);
 	bool parseMethodCall(const QString &groupName, const QString &methodName, const JsmScripts &scripts,
 	                     JsmData &result, QString &errorStr);
 	bool emitPushVar(const QString &varName, JsmData &result, QString &errorStr);

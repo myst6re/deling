@@ -18,6 +18,8 @@
 #pragma once
 
 #include <QtCore>
+#include <algorithm>
+#include <functional>
 #include "JsmData.h"
 #include "JsmExpression.h"
 #include "JsmOpcode.h"
@@ -105,6 +107,7 @@ public:
 	}
 	QString absoluteMethodName(int absMethodID) const;
 	int findAbsoluteMethodIDByName(const QString &methodName) const;
+	bool isMethodNameUnique(const QString &methodName) const;
 	void setNameUnsafe(const QString &name) {
 		setName(name);
 	}
@@ -150,6 +153,7 @@ public:
 		return _groupListOrderedById[groupID];
 	}
 	int findGroupIDByName(const QString &groupName) const;
+	bool isGroupNameUnique(const QString &groupName) const;
 	int calcGroupTypeRelativeId(int groupID) const;
 	bool canSetGroupName(const QString &name) const;
 	bool setGroupName(int groupID, const QString &name);
@@ -174,18 +178,33 @@ public:
 private:
 	/* methodID can not be valid */
 	void propagateGroupCountChange(int groupID, int groupCountChange);
+	void updateGroupIDs(const std::function<int(int)> &newGroupID);
 	void propagateMethodCountChange(int groupID, int absMethodID, int methodCountChange);
 	static void mergeAndConditions(JsmControl *control, int pos, int posEnd,
 	                               QSet<void *> &collectPointers,
 	                               QSet<int> &usedLabels);
 	static void addLabelIfExists(JsmProgram &ret, int pos, const QList<int> &labels,
                                  QSet<void *> &collectPointers);
-	static JsmProgram program(const QList<JsmOpcode *>::const_iterator &constBegin, 
+	// Opcodes after an if/else that take the values pushed in its branches:
+	// they are decompiled at the end of each branch
+	struct Continuation {
+		QList<JsmOpcode *>::const_iterator begin, end;
+		bool ok = true;
+	};
+	static bool continuationAfterIf(const QList<JsmOpcode *>::const_iterator &constBegin,
+	                                const QList<JsmOpcode *>::const_iterator &methodEnd,
+	                                const QList<JsmOpcode *>::const_iterator &jpf,
+	                                const QList<JsmOpcode *>::const_iterator &ifEnd,
+	                                QList<JsmOpcode *>::const_iterator &continuationEnd);
+	static JsmProgram program(const QList<JsmOpcode *>::const_iterator &constBegin,
+	                          const QList<JsmOpcode *>::const_iterator &methodEnd,
 	                          QList<JsmOpcode *>::const_iterator it,
-	                          const QList<JsmOpcode *>::const_iterator &end,
+	                          QList<JsmOpcode *>::const_iterator end,
 	                          const QList<int> &labels,
 	                          QSet<void *> &collectPointers,
-	                          QSet<int> &usedLabels);
+	                          QSet<int> &usedLabels,
+	                          Continuation *cont = nullptr,
+	                          const QStack<JsmExpression *> &initialStack = QStack<JsmExpression *>());
 	static JsmProgram &program2ndPass(JsmProgram &program,
 	                                  QSet<void *> &collectPointers,
 	                                  const QSet<int> &usedLabels);

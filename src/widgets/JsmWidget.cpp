@@ -205,6 +205,7 @@ void JsmWidget::compilePseudo()
 	QString errorStr;
 	int errorLine = 0;
 	JsmFile *jsm = data()->getJsmFile();
+	compiler.setOpcodesVersion(jsm->opcodesVersion());
 
 	if (compiler.compile(textEdit->toPlainText(), jsm->getScripts(), compiled, errorStr, errorLine)) {
 		// Replace the script data and invalidate caches

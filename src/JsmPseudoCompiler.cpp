@@ -17,6 +17,7 @@
  ****************************************************************************/
 #include "JsmPseudoCompiler.h"
 #include "files/JsmFile.h"
+#include "JsmExpression.h"
 
 QMap<QString, int> JsmPseudoCompiler::_opcodeMap;
 
@@ -25,12 +26,33 @@ JsmPseudoCompiler::JsmPseudoCompiler()
 	initOpcodeMap();
 }
 
+int JsmPseudoCompiler::popCount(const JsmOpcode &op) const
+{
+	if (op.key() == JsmOpcode::CAL) {
+		return JsmOpcodeCal(op).popCount();
+	}
+	// In demo files, MOVIEREADY only takes the movie number
+	if (op.key() == JsmOpcode::MOVIEREADY && _opcodesVersion != JsmData::FinalOpcodes) {
+		return 1;
+	}
+	return op.popCount();
+}
+
 void JsmPseudoCompiler::initOpcodeMap()
 {
 	if (!_opcodeMap.isEmpty()) return;
 	for (int i = 0; i < JSM_OPCODE_COUNT; ++i) {
 		_opcodeMap.insert(QString(JsmOpcode::opcodes[i]).toLower(), i);
 	}
+
+	// Names used by the executable or the wiki, when they differ
+	_opcodeMap.insert("mapjump0", JsmOpcode::MAPJUMPO);
+	_opcodeMap.insert("salaryoff", JsmOpcode::SARALYOFF);
+	_opcodeMap.insert("salaryon", JsmOpcode::SARALYON);
+	_opcodeMap.insert("salarydispoff", JsmOpcode::SARALYDISPOFF);
+	_opcodeMap.insert("salarydispon", JsmOpcode::SARALYDISPON);
+	_opcodeMap.insert("rfacedirsync", JsmOpcode::FACEDIRSYNC);
+	_opcodeMap.insert("keysignchange", JsmOpcode::KEYSIGHNCHANGE);
 }
 
 int JsmPseudoCompiler::resolveOpcode(const QString &name) const
@@ -72,11 +94,10 @@ QList<JsmPseudoCompiler::Token> JsmPseudoCompiler::tokenize(
 			++line; continue;
 		}
 
-		// Numbers: 0x hex, b binary, or decimal (possibly negative handled as unary)
+		// Numbers: 0x hex, b binary, or decimal (the minus sign is handled by parseUnary)
 		// But check if number is followed by _ (making it a variable like 474_ubyte)
-		if (c.isDigit() || (c == '-' && i + 1 < len && input[i + 1].isDigit())) {
+		if (c.isDigit()) {
 			int start = i;
-			if (c == '-') ++i;
 			if (i + 1 < len && input[i] == '0' && (input[i + 1] == 'x' || input[i + 1] == 'X')) {
 				i += 2;
 				while (i < len && (input[i].isDigit() || (input[i] >= 'a' && input[i] <= 'f')
@@ -126,6 +147,13 @@ QList<JsmPseudoCompiler::Token> JsmPseudoCompiler::tokenize(
 			continue;
 		}
 
+		// Three-char compound assigns, before the two-char operators they start with
+		if (i + 2 < len) {
+			QString three = input.mid(i, 3);
+			if (three == ">>=") { tokens.append({Token::OpRshAssign, three, line}); i += 3; continue; }
+			if (three == "<<=") { tokens.append({Token::OpLshAssign, three, line}); i += 3; continue; }
+		}
+
 		// Two-char operators
 		if (i + 1 < len) {
 			QString two = input.mid(i, 2);
@@ -143,12 +171,6 @@ QList<JsmPseudoCompiler::Token> JsmPseudoCompiler::tokenize(
 			if (two == "&=") { tokens.append({Token::OpAndAssign, two, line}); i += 2; continue; }
 			if (two == "|=") { tokens.append({Token::OpOrAssign, two, line}); i += 2; continue; }
 			if (two == "^=") { tokens.append({Token::OpEorAssign, two, line}); i += 2; continue; }
-		}
-		// Three-char compound assigns
-		if (i + 2 < len) {
-			QString three = input.mid(i, 3);
-			if (three == ">>=") { tokens.append({Token::OpRshAssign, three, line}); i += 3; continue; }
-			if (three == "<<=") { tokens.append({Token::OpLshAssign, three, line}); i += 3; continue; }
 		}
 
 		// Single-char operators
@@ -237,6 +259,9 @@ bool JsmPseudoCompiler::compile(const QString &pseudoCode, const JsmScripts &scr
 
 	_pos = 0;
 	_currentLine = 1;
+	_argChecks.clear();
+	_statementData = nullptr;
+	_statementOpcodeID = 0;
 
 	QMap<QString, qsizetype> labels;
 	QMap<qsizetype, QString> gotos;
@@ -245,7 +270,75 @@ bool JsmPseudoCompiler::compile(const QString &pseudoCode, const JsmScripts &scr
 		return false;
 	}
 
-	return updateGotoJumps(result, errorStr, errorLine, labels, gotos);
+	return updateGotoJumps(result, errorStr, errorLine, labels, gotos)
+	        && checkMissingArgs(result, errorStr, errorLine);
+}
+
+// Counts the values on the stack before each opcode, on every path of the script
+// (the lowest count when several paths lead to the same opcode)
+bool JsmPseudoCompiler::checkMissingArgs(const JsmData &result, QString &errorStr, int &errorLine) const
+{
+	if (_argChecks.isEmpty()) {
+		return true;
+	}
+
+	const int unknown = INT_MAX;
+	const int nbOpcode = result.nbOpcode();
+	QList<int> depths(nbOpcode, unknown);
+	QList<bool> reached(nbOpcode, false);
+	QList<int> todo;
+
+	auto reach = [&](int position, int depth) {
+		if (position < 0 || position >= nbOpcode) {
+			return;
+		}
+		if (!reached[position] || depth < depths[position]) {
+			reached[position] = true;
+			depths[position] = depth;
+			todo.append(position);
+		}
+	};
+	auto pop = [&](int depth, int count) {
+		return depth == unknown ? unknown : std::max(0, depth - count);
+	};
+
+	reach(0, 0);
+	while (!todo.isEmpty()) {
+		const int position = todo.takeLast();
+		const int depth = depths[position];
+		const JsmOpcode op = result.opcode(position);
+		const int key = op.key();
+
+		if (key == JsmOpcode::JMP || key == JsmOpcode::GJMP) {
+			reach(position + op.param(), depth);
+		} else if (key == JsmOpcode::JPF) {
+			reach(position + 1, pop(depth, 1));
+			reach(position + op.param(), pop(depth, 1));
+		} else if (key == JsmOpcode::RET) {
+			// End of the script
+		} else if (key == JsmOpcode::CAL) {
+			reach(position + 1, depth == unknown ? unknown : pop(depth, popCount(op)) + 1);
+		} else if (isPushOpcode(key)) {
+			reach(position + 1, depth == unknown ? unknown : depth + 1);
+		} else if (popCount(op) >= 0) {
+			reach(position + 1, pop(depth, popCount(op)));
+		} else {
+			reach(position + 1, unknown);
+		}
+	}
+
+	for (const ArgCheck &check : _argChecks) {
+		if (check.position < nbOpcode && reached[check.position]
+		        && depths[check.position] < check.popCount) {
+			errorStr = QObject::tr("%1() expects %2 more argument(s): push() them before, "
+			                       "on every path that leads here")
+			           .arg(check.name).arg(check.popCount - check.argCount);
+			errorLine = check.line;
+			return false;
+		}
+	}
+
+	return true;
 }
 
 bool JsmPseudoCompiler::updateGotoJumps(JsmData &result, QString &errorStr, int &errorLine,
@@ -307,6 +400,8 @@ bool JsmPseudoCompiler::parseStatement(const JsmScripts &scripts, JsmData &resul
 	if (t.type == Token::EndOfInput) return true;
 
 	QString kw = t.text.toLower();
+	_statementData = &result;
+	_statementOpcodeID = opcodeID;
 
 	// Control flow keywords
 	if (kw == "if") return parseIf(scripts, result, errorStr, labels, gotos, opcodeID);
@@ -329,7 +424,9 @@ bool JsmPseudoCompiler::parseStatement(const JsmScripts &scripts, JsmData &resul
 		if (peek().type == Token::LParen) {
 			return parseFunctionCall("ret", result, errorStr, true);
 		}
-		result.append(JsmOpcode(JsmOpcode::RET, 0));
+		// 8 is the normal return. ret(0) is another thing: it goes back to priority 0
+		// and cancels the scripts waiting at the priorities above
+		result.append(JsmOpcode(JsmOpcode::RET, 8));
 		return true;
 	}
 	if (kw == "goto") return parseGoto(result, errorStr, gotos, opcodeID);
@@ -377,8 +474,7 @@ bool JsmPseudoCompiler::parseStatement(const JsmScripts &scripts, JsmData &resul
 	// Bare opcode name with no parens (for zero-arg opcodes)
 	int opcode = resolveOpcode(ident.text);
 	if (opcode >= 0) {
-		result.append(JsmOpcode(opcode));
-		return true;
+		return emitOpcode(ident.text, opcode, QList<JsmData>(), result, errorStr);
 	}
 
 	errorStr = QObject::tr("Unknown statement: '%1'").arg(ident.text);
@@ -389,6 +485,20 @@ bool JsmPseudoCompiler::parseStatement(const JsmScripts &scripts, JsmData &resul
 // Variable push/pop helpers
 // ============================================================
 
+// The game has 1024 bytes of saved variables, followed by 256 bytes of temporary ones.
+// Above 1279, the game reads and writes the memory after them: allowed for modders.
+bool JsmPseudoCompiler::checkVar(const QString &varName, int varId, int size, QString &errorStr)
+{
+	Q_UNUSED(size)
+
+	if (varId < 0 || !isIn24Bits(varId)) {
+		errorStr = QObject::tr("Variable out of range: '%1' (the instruction can hold 0 to 8388607)").arg(varName);
+		return false;
+	}
+
+	return true;
+}
+
 bool JsmPseudoCompiler::emitPushVar(const QString &varName, JsmData &result, QString &errorStr)
 {
 	QString lower = varName.toLower();
@@ -397,7 +507,7 @@ bool JsmPseudoCompiler::emitPushVar(const QString &varName, JsmData &result, QSt
 	if (lower.startsWith("temp_")) {
 		bool ok;
 		int idx = lower.mid(5).toInt(&ok);
-		if (!ok) { errorStr = QObject::tr("Invalid temp index: '%1'").arg(varName); return false; }
+		if (!ok || idx < 0 || idx > 7) { errorStr = QObject::tr("Invalid temp index: '%1'").arg(varName); return false; }
 		result.append(JsmOpcode(JsmOpcode::PSHI_L, idx));
 		return true;
 	}
@@ -421,6 +531,7 @@ bool JsmPseudoCompiler::emitPushVar(const QString &varName, JsmData &result, QSt
 		int varId = varPart.section('_', 0, 0).toInt(&ok);
 		if (!ok) varId = varPart.toInt(&ok);
 		if (!ok) { errorStr = QObject::tr("Cannot resolve variable: '%1'").arg(varName); return false; }
+		if (!checkVar(varName, varId, typePart.endsWith("byte") ? 1 : (typePart.endsWith("word") ? 2 : 4), errorStr)) return false;
 
 		int opKey;
 		if (typePart == "ubyte") opKey = JsmOpcode::PSHM_B;
@@ -447,7 +558,7 @@ bool JsmPseudoCompiler::emitPopVar(const QString &varName, JsmData &result, QStr
 	if (lower.startsWith("temp_")) {
 		bool ok;
 		int idx = lower.mid(5).toInt(&ok);
-		if (!ok) { errorStr = QObject::tr("Invalid temp index: '%1'").arg(varName); return false; }
+		if (!ok || idx < 0 || idx > 7) { errorStr = QObject::tr("Invalid temp index: '%1'").arg(varName); return false; }
 		result.append(JsmOpcode(JsmOpcode::POPI_L, idx));
 		return true;
 	}
@@ -461,6 +572,7 @@ bool JsmPseudoCompiler::emitPopVar(const QString &varName, JsmData &result, QStr
 		int varId = varPart.section('_', 0, 0).toInt(&ok);
 		if (!ok) varId = varPart.toInt(&ok);
 		if (!ok) { errorStr = QObject::tr("Cannot resolve variable: '%1'").arg(varName); return false; }
+		if (!checkVar(varName, varId, typePart.endsWith("byte") ? 1 : (typePart.endsWith("word") ? 2 : 4), errorStr)) return false;
 
 		int opKey;
 		if (typePart == "ubyte") opKey = JsmOpcode::POPM_B;
@@ -547,47 +659,111 @@ bool JsmPseudoCompiler::parseFunctionCall(const QString &name, JsmData &result,
 		return false;
 	}
 
-	// Opcodes 0x00 through 0x38 (NOP through DISCJUMP) use an inline parameter
-	// encoded in the opcode word. The first argument becomes the inline param,
-	// remaining arguments are pushed onto the stack in reverse order.
-	// Opcodes > 0x38 have no inline param — all args are stack args.
-	bool hasInlineParam = (opcode <= 0x38);
+	return emitOpcode(name, opcode, argDatas, result, errorStr);
+}
 
-	if (hasInlineParam) {
-		if (argDatas.isEmpty()) {
-			// No args — emit opcode with no param
-			result.append(JsmOpcode(opcode));
-		} else {
-			// Push stack args (all except first) in forward order
-			// The decompiler inverts the stack before display, so first pushed = first displayed
-			for (int i = 1; i < argDatas.size(); ++i) {
-				result += argDatas[i];
-			}
-			// First arg is the inline param — try to extract a literal
-			const JsmData &firstArg = argDatas[0];
-			if (firstArg.nbOpcode() == 1) {
-				JsmOpcode firstOp = firstArg.opcode(0);
-				if (firstOp.key() == JsmOpcode::PSHN_L) {
-					result.append(JsmOpcode(opcode, firstOp.param()));
-				} else {
-					// Not a literal — push it and emit opcode without inline param
-					result += firstArg;
-					result.append(JsmOpcode(opcode));
-				}
-			} else {
-				result += firstArg;
-				result.append(JsmOpcode(opcode));
-			}
+// Evaluate data made of numbers and CAL only
+bool JsmPseudoCompiler::constantValue(const JsmData &data, int &value)
+{
+	QStack<JsmExpression *> stack;
+	QList<JsmExpression *> expressions;
+	bool ok = true;
+
+	for (int opcodeID = 0; opcodeID < data.nbOpcode() && ok; ++opcodeID) {
+		JsmOpcode op = data.opcode(opcodeID);
+		if (op.key() != JsmOpcode::PSHN_L && op.key() != JsmOpcode::CAL) {
+			ok = false;
+			break;
 		}
-	} else {
-		// No inline param — all args are stack args, push in forward order
-		for (int i = 0; i < argDatas.size(); ++i) {
-			result += argDatas[i];
+		JsmExpression *expression = JsmExpression::factory(&op, stack, opcodeID);
+		ok = expression != nullptr;
+		if (ok) {
+			expressions.append(expression);
 		}
-		result.append(JsmOpcode(opcode));
 	}
 
+	if (ok && stack.size() == 1) {
+		value = stack.top()->eval(&ok);
+	} else {
+		ok = false;
+	}
+
+	qDeleteAll(expressions);
+
+	return ok;
+}
+
+bool JsmPseudoCompiler::emitOpcode(const QString &name, int opcode, const QList<JsmData> &argDatas,
+                                   JsmData &result, QString &errorStr)
+{
+	// Opcodes 0x00 through 0x38 (NOP through DISCJUMP) use an inline parameter
+	// encoded in the opcode word. The first argument becomes the inline param,
+	// remaining arguments are pushed onto the stack.
+	// Opcodes > 0x38 have no inline param — all args are stack args.
+	const bool hasInlineParam = opcode <= JsmOpcode::DISCJUMP;
+	// These ones ignore their inline param
+	const bool isInlineParamOptional = opcode == JsmOpcode::NOP || opcode == JsmOpcode::UNUSE
+	        || opcode == JsmOpcode::DEBUG || opcode == JsmOpcode::HALT;
+	int firstStackArg = 0, inlineParam = 0;
+
+	if (hasInlineParam) {
+		if (!argDatas.isEmpty()) {
+			if (!constantValue(argDatas.first(), inlineParam)) {
+				errorStr = QObject::tr("The first argument of %1() is part of the instruction: it must be a number").arg(name);
+				return false;
+			}
+			if (!isIn24Bits(inlineParam)) {
+				errorStr = QObject::tr("Number out of range: %1").arg(inlineParam);
+				return false;
+			}
+			firstStackArg = 1;
+		} else if (!isInlineParamOptional) {
+			errorStr = QObject::tr("%1() needs at least one argument").arg(name);
+			return false;
+		}
+	}
+
+	JsmOpcode op = hasInlineParam && (opcode != JsmOpcode::NOP || !argDatas.isEmpty())
+	        ? JsmOpcode(opcode, inlineParam) : JsmOpcode(opcode);
+	const qsizetype stackArgCount = argDatas.size() - firstStackArg;
+	const int popCount = this->popCount(op);
+
+	if (popCount >= 0 && stackArgCount != popCount) {
+		// Missing arguments are allowed when a push() gives them before, on every path
+		// (checked at the end). The argument counts of the early demo version are not all known.
+		// The game also pops values that were never pushed (pop opcodes).
+		const bool isPop = opcode == JsmOpcode::POPI_L || opcode == JsmOpcode::POPM_B
+		        || opcode == JsmOpcode::POPM_W || opcode == JsmOpcode::POPM_L;
+		const bool isStatement = &result == _statementData;
+		if (stackArgCount > popCount || (!_allowMissingArgs && !isPop && !isStatement)) {
+			errorStr = QObject::tr("%1() expects %2 argument(s), got %3")
+			           .arg(name).arg(popCount + firstStackArg).arg(argDatas.size());
+			return false;
+		}
+		if (!_allowMissingArgs && !isPop) {
+			// Position set below, when the arguments are in result
+			_argChecks.append(ArgCheck{-1, _currentLine, popCount, int(stackArgCount), name});
+		}
+	}
+
+	// The decompiler inverts the stack before display, so first pushed = first displayed
+	for (qsizetype i = firstStackArg; i < argDatas.size(); ++i) {
+		result += argDatas[i];
+	}
+	if (!_argChecks.isEmpty() && _argChecks.last().position < 0) {
+		_argChecks.last().position = _statementOpcodeID + result.nbOpcode();
+	}
+	result.append(op);
+
 	return true;
+}
+
+bool JsmPseudoCompiler::isPushOpcode(int opcode)
+{
+	return opcode == JsmOpcode::CAL || opcode == JsmOpcode::PSHN_L || opcode == JsmOpcode::PSHI_L
+	        || opcode == JsmOpcode::PSHM_B || opcode == JsmOpcode::PSHM_W || opcode == JsmOpcode::PSHM_L
+	        || opcode == JsmOpcode::PSHSM_B || opcode == JsmOpcode::PSHSM_W || opcode == JsmOpcode::PSHSM_L
+	        || opcode == JsmOpcode::PSHAC;
 }
 
 // ============================================================
@@ -655,12 +831,29 @@ bool JsmPseudoCompiler::parseMethodCall(const QString &groupName, const QString 
 					.arg(groupName);
 		return false;
 	}
+	if (!scripts.isGroupNameUnique(groupName)) {
+		errorStr = QObject::tr("Several entities are named '%1': use req(), reqsw() or reqew() with the entity ID instead.")
+					.arg(groupName);
+		return false;
+	}
 	// Resolve entity method ID
-	int absMethodId = scripts.group(groupId).findAbsoluteMethodIDByName(methodName);
+	const JsmGroup &group = scripts.group(groupId);
+	int absMethodId = group.findAbsoluteMethodIDByName(methodName);
 	if (absMethodId < 0) {
 		errorStr = QObject::tr("Cannot resolve method '%1' to a method ID (group ID = %2).")
 					.arg(methodName)
 					.arg(groupId);
+		return false;
+	}
+
+	if (!group.isMethodNameUnique(methodName)) {
+		errorStr = QObject::tr("Entity '%1' has several methods named '%2': use req(), reqsw() or reqew() with the method ID instead.")
+					.arg(groupName, methodName);
+		return false;
+	}
+	if (argDatas.size() > 1) {
+		errorStr = QObject::tr("%1.%2() expects one priority, got %3 arguments")
+					.arg(groupName, methodName).arg(argDatas.size());
 		return false;
 	}
 
@@ -736,6 +929,12 @@ bool JsmPseudoCompiler::parseIf(const JsmScripts &scripts, JsmData &result, QStr
 	// Number of opcodes between the end of condData and the target of its jumps if false
 	int endOfIfBlockNbOpcode = 0;
 
+	// "else if" on the same line is the same as "elsif"
+	if (kw == "else" && _pos + 1 < _tokens.size() && _tokens[_pos + 1].text.toLower() == "if") {
+		advance(); // consume 'else', parseIf() consumes 'if'
+		kw = "elsif";
+	}
+
 	if (kw == "elsif") {
 		endOfIfBlockNbOpcode = ifBlock.nbOpcode() + 1; // +1 for JMP
 		ifData += ifBlock;
@@ -749,10 +948,11 @@ bool JsmPseudoCompiler::parseIf(const JsmScripts &scripts, JsmData &result, QStr
 	} else if (kw == "else") {
 		advance();
 		skipNewlines();
-		QString nextKw = peek().text.toLower();
 
-		// Check for "else if"
-		if (nextKw == "begin") {
+		if (peek().text.toLower() != "begin") {
+			errorStr = QObject::tr("Expected 'begin' after 'else', got '%1'").arg(peek().text.simplified());
+			return false;
+		} else {
 			advance();
 			endOfIfBlockNbOpcode = ifBlock.nbOpcode() + 1; // +1 for JMP
 			ifData += ifBlock;
@@ -797,29 +997,28 @@ bool JsmPseudoCompiler::parseWhile(const JsmScripts &scripts, JsmData &result, Q
 {
 	advance(); // consume 'while'
 
+	// Condition, with its jumps if false (JPF included)
 	JsmData condData;
-	if (!parseCondition(condData, errorStr)) return false;
+	if (!parseJumpCondition(condData, errorStr)) return false;
 
 	int condSize = condData.nbOpcode();
 
 	skipNewlines();
 	if (peek().text.toLower() != "begin") {
-		if (!updateCondDataJumps(condData, 2, errorStr)) {
+		// "while <cond>" without begin = wait while (single-line)
+		// Emit: condition, JMP back to condition
+		if (!updateCondDataJumps(condData, 1, errorStr)) {
 			return false;
 		}
-		// "while <cond>" without begin = wait while (single-line)
-		// Emit: condition, JPF +2, JMP back to condition
 		result += condData;
-		result.append(JsmOpcode(JsmOpcode::JPF, 2));
-		result.append(JsmOpcode(JsmOpcode::JMP, -(condSize + 1)));
+		result.append(JsmOpcode(JsmOpcode::JMP, -condSize));
 		return true;
 	}
 	advance(); // consume 'begin'
 
 	JsmData bodyBlock;
 	int dummy;
-	// +1 for JPF
-	if (!parseStatements(scripts, bodyBlock, errorStr, dummy, opcodeID + result.nbOpcode() + condSize + 1, {"end"}, labels, gotos)) return false;
+	if (!parseStatements(scripts, bodyBlock, errorStr, dummy, opcodeID + result.nbOpcode() + condSize, {"end"}, labels, gotos)) return false;
 
 	skipNewlines();
 	if (peek().text.toLower() != "end") {
@@ -830,15 +1029,15 @@ bool JsmPseudoCompiler::parseWhile(const JsmScripts &scripts, JsmData &result, Q
 
 	int bodySize = bodyBlock.nbOpcode();
 
-	if (!updateCondDataJumps(condData, bodySize + 2, errorStr)) {
+	// +1 for JMP back
+	if (!updateCondDataJumps(condData, bodySize + 1, errorStr)) {
 		return false;
 	}
 
-	// Emit: condition, JPF over body+JMP, body, JMP back to condition
+	// Emit: condition, body, JMP back to condition
 	result += condData;
-	result.append(JsmOpcode(JsmOpcode::JPF, bodySize + 2)); // +1 for JMP back
 	result += bodyBlock;
-	result.append(JsmOpcode(JsmOpcode::JMP, -(condSize + bodySize + 1)));
+	result.append(JsmOpcode(JsmOpcode::JMP, -(condSize + bodySize)));
 
 	return true;
 }
@@ -853,17 +1052,16 @@ bool JsmPseudoCompiler::parseWait(JsmData &result, QString &errorStr)
 	if (kw == "while") {
 		advance(); // consume 'while'
 		JsmData condData;
-		if (!parseCondition(condData, errorStr)) return false;
+		if (!parseJumpCondition(condData, errorStr)) return false;
 
-		if (!updateCondDataJumps(condData, 2, errorStr)) {
+		if (!updateCondDataJumps(condData, 1, errorStr)) {
 			return false;
 		}
 
 		// wait while <cond> = empty-body while loop
 		int condSize = condData.nbOpcode();
 		result += condData;
-		result.append(JsmOpcode(JsmOpcode::JPF, 2));
-		result.append(JsmOpcode(JsmOpcode::JMP, -(condSize + 1)));
+		result.append(JsmOpcode(JsmOpcode::JMP, -condSize));
 		return true;
 	}
 
@@ -926,7 +1124,7 @@ bool JsmPseudoCompiler::parseRepeat(const JsmScripts &scripts, JsmData &result, 
 	result += bodyBlock;
 
 	JsmData condData;
-	if (!parseCondition(condData, errorStr)) return false;
+	if (!parseJumpCondition(condData, errorStr)) return false;
 
 	int condSize = condData.nbOpcode();
 	if (!updateCondDataJumps(condData, -(bodySize + condSize), errorStr)) {
@@ -939,9 +1137,8 @@ bool JsmPseudoCompiler::parseRepeat(const JsmScripts &scripts, JsmData &result, 
 	}
 
 	// repeat ... until <cond> end
-	// Emit: body, condition, JPF back to body start
+	// Emit: body, condition (its jumps if false go back to body start)
 	result += condData;
-	result.append(JsmOpcode(JsmOpcode::JPF, -(bodySize + condSize)));
 
 	return true;
 }
@@ -973,6 +1170,10 @@ bool JsmPseudoCompiler::parseLabel(JsmData &result, QString &errorStr, QMap<QStr
 		return false;
 	}
 
+	if (labels.contains(peek().text)) {
+		errorStr = QObject::tr("Label %1 is defined twice").arg(peek().text);
+		return false;
+	}
 	labels.insert(peek().text, opcodeID + result.nbOpcode());
 	advance();
 
@@ -990,14 +1191,23 @@ bool JsmPseudoCompiler::parseCondition(JsmData &result, QString &errorStr)
 
 bool JsmPseudoCompiler::parseJumpCondition(JsmData &result, QString &errorStr)
 {
+	const int savedPos = _pos, savedLine = _currentLine;
+	JsmData condition;
+
 	do {
-		if (!parseJumpConditionTerm(result, errorStr)) return false;
+		if (!parseJumpConditionTerm(condition, errorStr)) return false;
 	} while (match(Token::OpLogAnd));
 
 	if (peek().type == Token::OpLogOr) {
-		errorStr = QObject::tr("\"Logical Or\" not supported");
-		return false;
+		// Compute the whole condition, then do a single jump
+		_pos = savedPos;
+		_currentLine = savedLine;
+		condition = JsmData();
+		if (!parseLogicalOr(condition, errorStr)) return false;
+		condition.append(JsmOpcode(JsmOpcode::JPF, 0xFFFFE));
 	}
+
+	result += condition;
 
 	return true;
 }
@@ -1014,7 +1224,8 @@ bool JsmPseudoCompiler::isJumpConditionTermEnd() const
 	case Token::EndOfInput:
 		return true;
 	case Token::Identifier:
-		return t.text.toLower() == "begin";
+		// until <cond> end
+		return t.text.toLower() == "begin" || t.text.toLower() == "end";
 	default:
 		break;
 	}
@@ -1068,39 +1279,51 @@ bool JsmPseudoCompiler::parseJumpConditionTerm(JsmData &result, QString &errorSt
 	return true;
 }
 
+// "and" and "or" as values (eg. "x = (a and b)" or "(a and b) == 0"): there is no jump, so
+// both sides are computed. Conditions use parseJumpCondition() instead, except around an "or".
 bool JsmPseudoCompiler::parseLogicalOr(JsmData &result, QString &errorStr)
 {
-	if (!parseLogicalAnd(result, errorStr)) return false;
-	while (peek().type == Token::OpLogOr) {
-		// Transform logOr to OR does not seem to work well, disabled for now
-		errorStr = QObject::tr("\"Logical Or\" not supported");
-		return false;
-		/* advance();
-		JsmData right;
-		if (!parseLogicalAnd(right, errorStr)) return false;
-		// We can't directly emit LogOr as a CAL — it's a virtual op in the decompiler
-		// Instead: left, right, OR (bitwise) — close enough for most uses
-		// Actually the decompiler uses LogOr/LogAnd as virtual ops. For compilation,
-		// we use the pattern: left != 0, right != 0, OR
-		result += right;
-		result.append(JsmOpcode(JsmOpcode::CAL, JsmOpcodeCal::OR));
-		return true; */
-	}
-	return true;
+	return parseLogicalOperators(result, errorStr, true);
 }
 
 bool JsmPseudoCompiler::parseLogicalAnd(JsmData &result, QString &errorStr)
 {
-	if (!parseBitwiseOr(result, errorStr)) return false;
-	while (peek().type == Token::OpLogAnd) {
-		advance();
-		//qDebug() << "JsmPseudoCompiler::parseLogicalAnd" << "JPF" << 0xFFFFE << result.nbOpcode();
-		result.append(JsmOpcode(JsmOpcode::JPF, 0xFFFFE));
-		JsmData right;
-		if (!parseBitwiseOr(right, errorStr)) return false;
-		result += right;
+	return parseLogicalOperators(result, errorStr, false);
+}
+
+bool JsmPseudoCompiler::parseLogicalOperators(JsmData &result, QString &errorStr, bool isOr)
+{
+	const Token::Type type = isOr ? Token::OpLogOr : Token::OpLogAnd;
+	JsmData left;
+
+	if (!(isOr ? parseLogicalAnd(left, errorStr) : parseBitwiseOr(left, errorStr))) return false;
+	if (peek().type == type) {
+		// The game only has bitwise operators: they need 0 or 1 on both sides
+		toBoolean(left);
 	}
+	while (match(type)) {
+		JsmData right;
+		if (!(isOr ? parseLogicalAnd(right, errorStr) : parseBitwiseOr(right, errorStr))) return false;
+		toBoolean(right);
+		left += right;
+		left.append(JsmOpcode(JsmOpcode::CAL, isOr ? JsmOpcodeCal::OR : JsmOpcodeCal::AND));
+	}
+	result += left;
+
 	return true;
+}
+
+// Turn any value into 0 or 1, comparisons already are
+void JsmPseudoCompiler::toBoolean(JsmData &data)
+{
+	if (data.nbOpcode() > 0) {
+		JsmOpcode last = data.opcode(data.nbOpcode() - 1);
+		if (last.key() == JsmOpcode::CAL && last.param() >= JsmOpcodeCal::EQ && last.param() <= JsmOpcodeCal::NT) {
+			return;
+		}
+	}
+	data.append(JsmOpcode(JsmOpcode::PSHN_L, 0));
+	data.append(JsmOpcode(JsmOpcode::CAL, JsmOpcodeCal::NT));
 }
 
 bool JsmPseudoCompiler::parseExpression(JsmData &result, QString &errorStr)
@@ -1230,6 +1453,9 @@ bool JsmPseudoCompiler::parseUnary(JsmData &result, QString &errorStr)
 {
 	if (peek().type == Token::OpSub) {
 		advance();
+		if (peek().type == Token::Number || peek().type == Token::HexNumber || peek().type == Token::BinNumber) {
+			return parseNumber(result, errorStr, true);
+		}
 		if (!parseUnary(result, errorStr)) return false;
 		result.append(JsmOpcode(JsmOpcode::CAL, JsmOpcodeCal::MIN)); // negate
 		return true;
@@ -1251,6 +1477,44 @@ bool JsmPseudoCompiler::parseUnary(JsmData &result, QString &errorStr)
 	return parsePrimary(result, errorStr);
 }
 
+bool JsmPseudoCompiler::isIn24Bits(qint64 value)
+{
+	// The game extends the sign of the 24 bits stored in the instruction
+	return value >= -0x800000 && value <= 0x7FFFFF;
+}
+
+bool JsmPseudoCompiler::parseNumber(JsmData &result, QString &errorStr, bool negative)
+{
+	const Token t = advance();
+	bool ok;
+	qint64 value;
+
+	if (t.type == Token::HexNumber) {
+		value = t.text.toLongLong(&ok, 16);
+		// Negative numbers are displayed on 32 bits by the decompiler (eg. 0xFFFFFFFB)
+		if (ok && value >= 0xFF800000LL && value <= 0xFFFFFFFFLL) {
+			value -= 0x100000000LL;
+		}
+	} else if (t.type == Token::BinNumber) {
+		value = t.text.mid(1).toLongLong(&ok, 2); // skip 'b' prefix
+	} else {
+		value = t.text.toLongLong(&ok);
+	}
+
+	if (negative) {
+		value = -value;
+	}
+
+	if (!ok || !isIn24Bits(value)) {
+		errorStr = QObject::tr("Number out of range: %1%2 (numbers go from -8388608 to 8388607)")
+		           .arg(negative ? "-" : "", t.text);
+		return false;
+	}
+
+	result.append(JsmOpcode(JsmOpcode::PSHN_L, int(value)));
+	return true;
+}
+
 bool JsmPseudoCompiler::parsePrimary(JsmData &result, QString &errorStr)
 {
 	Token t = peek();
@@ -1263,25 +1527,8 @@ bool JsmPseudoCompiler::parsePrimary(JsmData &result, QString &errorStr)
 	}
 
 	// Numeric literals
-	if (t.type == Token::Number) {
-		advance();
-		result.append(JsmOpcode(JsmOpcode::PSHN_L, t.text.toInt()));
-		return true;
-	}
-	if (t.type == Token::HexNumber) {
-		advance();
-		bool ok;
-		int val = t.text.toInt(&ok, 16);
-		if (!ok) val = (int)t.text.toUInt(&ok, 16);
-		result.append(JsmOpcode(JsmOpcode::PSHN_L, val));
-		return true;
-	}
-	if (t.type == Token::BinNumber) {
-		advance();
-		bool ok;
-		int val = t.text.mid(1).toInt(&ok, 2); // skip 'b' prefix
-		result.append(JsmOpcode(JsmOpcode::PSHN_L, val));
-		return true;
+	if (t.type == Token::Number || t.type == Token::HexNumber || t.type == Token::BinNumber) {
+		return parseNumber(result, errorStr, false);
 	}
 
 	// Identifier: variable, function call, or named constant
@@ -1294,16 +1541,35 @@ bool JsmPseudoCompiler::parsePrimary(JsmData &result, QString &errorStr)
 		QRegularExpression constRe("^(text|map|item|magic|chara)_(\\d+)$");
 		QRegularExpressionMatch cm = constRe.match(lower);
 		if (cm.hasMatch()) {
-			int val = cm.captured(2).toInt();
+			bool ok;
+			int val = cm.captured(2).toInt(&ok);
+			if (!ok || !isIn24Bits(val)) {
+				errorStr = QObject::tr("Number out of range: %1").arg(ident.text);
+				return false;
+			}
 			result.append(JsmOpcode(JsmOpcode::PSHN_L, val));
 			return true;
 		}
 
+		// Parameters of the opcodes the decompiler cannot display otherwise: popm_b(VAR1024), cal(EQ)
+		QRegularExpression paramRe("^(var|temp|model)(\\d+)$");
+		QRegularExpressionMatch pm = paramRe.match(lower);
+		if (pm.hasMatch()) {
+			result.append(JsmOpcode(JsmOpcode::PSHN_L, pm.captured(2).toInt()));
+			return true;
+		}
+		for (int calOp = 0; calOp < 18; ++calOp) {
+			if (lower == QString(JsmOpcodeCal::cal_table[calOp]).toLower()) {
+				result.append(JsmOpcode(JsmOpcode::PSHN_L, calOp));
+				return true;
+			}
+		}
+
 		// Key constants
-		if (lower == "keyl1") { result.append(JsmOpcode(JsmOpcode::PSHN_L, 0x1)); return true; }
-		if (lower == "keyr1") { result.append(JsmOpcode(JsmOpcode::PSHN_L, 0x2)); return true; }
-		if (lower == "keyl2") { result.append(JsmOpcode(JsmOpcode::PSHN_L, 0x4)); return true; }
-		if (lower == "keyr2") { result.append(JsmOpcode(JsmOpcode::PSHN_L, 0x8)); return true; }
+		if (lower == "keyl1") { result.append(JsmOpcode(JsmOpcode::PSHN_L, 0x4)); return true; }
+		if (lower == "keyr1") { result.append(JsmOpcode(JsmOpcode::PSHN_L, 0x8)); return true; }
+		if (lower == "keyl2") { result.append(JsmOpcode(JsmOpcode::PSHN_L, 0x1)); return true; }
+		if (lower == "keyr2") { result.append(JsmOpcode(JsmOpcode::PSHN_L, 0x2)); return true; }
 		if (lower == "keycancel") { result.append(JsmOpcode(JsmOpcode::PSHN_L, 0x10)); return true; }
 		if (lower == "keymenu") { result.append(JsmOpcode(JsmOpcode::PSHN_L, 0x20)); return true; }
 		if (lower == "keychoose") { result.append(JsmOpcode(JsmOpcode::PSHN_L, 0x40)); return true; }
@@ -1330,6 +1596,11 @@ bool JsmPseudoCompiler::parsePrimary(JsmData &result, QString &errorStr)
 
 		// Function call
 		if (peek().type == Token::LParen) {
+			const int opcode = resolveOpcode(ident.text);
+			if (opcode >= 0 && !isPushOpcode(opcode)) {
+				errorStr = QObject::tr("%1() cannot be used as a value. Call it before, its result (if any) is in temp_0").arg(ident.text);
+				return false;
+			}
 			return parseFunctionCall(ident.text, result, errorStr, false);
 		}
 

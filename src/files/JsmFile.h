@@ -104,6 +104,12 @@ public:
 	inline int mapID() const {
 		return _mapID;
 	}
+	inline JsmData::OpcodesVersion opcodesVersion() const {
+		return _opcodesVersion;
+	}
+	inline bool hasOldOpcodes() const {
+		return _opcodesVersion != JsmData::FinalOpcodes;
+	}
 	inline bool oldFormat() const {
 		return _oldFormat;
 	}
@@ -150,4 +156,5 @@ private:
 	QMap<int, int> methodItem;
 	int groupItem;
 	bool _oldFormat;
+	JsmData::OpcodesVersion _opcodesVersion;
 };

@@ -17,13 +17,12 @@
  ****************************************************************************/
 #include "JsmData.h"
 
-JsmData::JsmData() :
-    _demo(false)
+JsmData::JsmData()
 {
 }
 
-JsmData::JsmData(const QByteArray &scriptData, bool demo) :
-    _scriptData(scriptData), _demo(demo)
+JsmData::JsmData(const QByteArray &scriptData) :
+    _scriptData(scriptData)
 {
 	if (_scriptData.size() % 4 != 0) {
 		qWarning() << "JsmData::JsmData : Incorrect size" << _scriptData.size();
@@ -58,11 +57,77 @@ JsmOpcode JsmData::opcode(int opcodeID) const
 
 	memcpy(&op, constData + opcodeID * 4, 4);
 
-	JsmOpcode ret(op);
+	return JsmOpcode(op);
+}
 
-	// CANIME and CANIMEKEEP does not exist in early demo version
-	if (_demo && ret.key() >= JsmOpcode::CANIME) {
-		ret.setKey(ret.key() + 2);
+// Opcodes that do not exist in a demo version, sorted
+static QList<unsigned int> missingOpcodes(JsmData::OpcodesVersion version)
+{
+	switch (version) {
+	case JsmData::FinalOpcodes:
+		break;
+	case JsmData::DemoOpcodes:
+		// Demo files use CANIMEKEEP (0x30) with its two values and RANIME (0x31) without any,
+		// as in the final version, and line entities start with SETLINE (0x39) as 0x37:
+		// two opcodes are missing between RANIMELOOP (0x35) and SETLINE. No demo file uses
+		// 0x36, so which two is a guess: the ladder animation and the disc change
+		return {JsmOpcode::LADDERANIME, JsmOpcode::DISCJUMP};
+	case JsmData::EarlyDemoOpcodes:
+		// logo uses MAPJUMP (0x29) as 0x25, SETMODEL (0x2B) as 0x27 and HIDE (0x61) as 0x5B:
+		// four opcodes are missing before MAPJUMP, plus the two missing in demo files.
+		// logo does not use any of them, so which four is a guess: the later variants with
+		// more arguments
+		return {JsmOpcode::EFFECTPLAY2, JsmOpcode::JUMP3, JsmOpcode::LADDERUP2, JsmOpcode::LADDERDOWN2,
+		        JsmOpcode::LADDERANIME, JsmOpcode::DISCJUMP};
+	}
+
+	return {};
+}
+
+JsmData JsmData::fromDemo(OpcodesVersion version) const
+{
+	const QList<unsigned int> missing = missingOpcodes(version);
+	JsmData ret = copy();
+
+	for (int opcodeID = 0; opcodeID < nbOpcode(); ++opcodeID) {
+		JsmOpcode op = opcode(opcodeID);
+		unsigned int key = op.key();
+		for (unsigned int missingKey: missing) {
+			if (key >= missingKey) {
+				key += 1;
+			}
+		}
+		if (key != op.key()) {
+			op.setKey(key);
+			ret.setOpcode(opcodeID, op);
+		}
+	}
+
+	return ret;
+}
+
+JsmData JsmData::toDemo(OpcodesVersion version, bool *ok) const
+{
+	const QList<unsigned int> missing = missingOpcodes(version);
+	JsmData ret = copy();
+
+	*ok = true;
+	for (int opcodeID = 0; opcodeID < nbOpcode(); ++opcodeID) {
+		JsmOpcode op = opcode(opcodeID);
+		if (missing.contains(op.key())) {
+			*ok = false;
+			continue;
+		}
+		unsigned int shift = 0;
+		for (unsigned int missingKey: missing) {
+			if (op.key() > missingKey) {
+				shift += 1;
+			}
+		}
+		if (shift > 0) {
+			op.setKey(op.key() - shift);
+			ret.setOpcode(opcodeID, op);
+		}
 	}
 
 	return ret;
@@ -144,10 +209,10 @@ JsmData &JsmData::replace(int opcodeID, int nbOpcode, const JsmData &after)
 
 JsmData JsmData::mid(int opcodeID, int nbOpcode) const
 {
-	return JsmData(_scriptData.mid(opcodeID * 4, nbOpcode == -1 ? nbOpcode : nbOpcode * 4), _demo);
+	return JsmData(_scriptData.mid(opcodeID * 4, nbOpcode == -1 ? nbOpcode : nbOpcode * 4));
 }
 
 JsmData JsmData::copy() const
 {
-	return JsmData(_scriptData, _demo);
+	return JsmData(_scriptData);
 }

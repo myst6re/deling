@@ -509,6 +509,7 @@ public:
 
 	JsmOpcodePop(const JsmOpcode &other);
 	virtual bool hasParam() const;
+	int size() const;
 	PopType popType() const;
 	virtual QString paramStr() const;
 };
